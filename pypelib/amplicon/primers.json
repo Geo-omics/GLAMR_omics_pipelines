@@ -275,28 +275,6 @@
         "region": null
     },
     {
-        "name": "16S AR",
-        "sequence": null,
-        "direction": "forward",
-        "gene_target": null,
-        "citation": null,
-        "hmm_name": "mito_16S",
-        "start": null,
-        "end": null,
-        "region": null
-    },
-    {
-        "name": "16S BR",
-        "sequence": null,
-        "direction": "reverse",
-        "gene_target": null,
-        "citation": null,
-        "hmm_name": "mito_16S",
-        "start": null,
-        "end": null,
-        "region": null
-    },
-    {
         "name": "341F",
         "sequence": null,
         "direction": "forward",
@@ -314,7 +292,7 @@
         "gene_target": "COI-F230",
         "citation": "paper_15 / Gibson et al. (2015); dgLCO1490 (Meyer 2003) variant of LCO1490 (Folmer et al. 1994)",
         "hmm_name": "COI_mito",
-        "start": 121,
+        "start": 119,
         "end": 143,
         "region": "COI"
     },
@@ -350,182 +328,6 @@
         "start": 700,
         "end": 719,
         "region": "COI"
-    },
-    {
-        "name": "16Sar",
-        "sequence": "CGCCTGTTTATCAAAAACAT",
-        "direction": "forward",
-        "gene_target": "mito 16S",
-        "citation": "paper_15 / Palumbi et al. (1996)",
-        "hmm_name": "16S_rRNA_mito",
-        "start": 848,
-        "end": 867,
-        "region": null
-    },
-    {
-        "name": "16Sab",
-        "sequence": "GCCGGTCTGAACTCAGATCACGT",
-        "direction": "reverse",
-        "gene_target": "mito 16S",
-        "citation": "paper_15 / Palumbi et al. (1996)",
-        "hmm_name": "16S_rRNA_mito",
-        "start": 1453,
-        "end": 1474,
-        "region": null
-    },
-    {
-        "name": "16Sbr-H",
-        "sequence": "CCGGTCTGAACTCAGATCACGT",
-        "direction": "reverse",
-        "gene_target": "mito 16S",
-        "citation": "paper_2 / doi: 10.1371/journal.pone.0177643",
-        "hmm_name": "16S_rRNA_mito",
-        "start": 1453,
-        "end": 1474,
-        "region": null
-    },
-    {
-        "name": "Copepod_16S_F",
-        "sequence": "TAAGGTAGCATARTAATTWG",
-        "direction": "forward",
-        "gene_target": "mito 16S",
-        "citation": "Clarke et al (2017) via paper_61",
-        "hmm_name": "16S_rRNA_mito",
-        "start": 946,
-        "end": 964,
-        "region": null
-    },
-    {
-        "name": "Copepod_16S_R",
-        "sequence": "TAATTCAACATCGAGGTC",
-        "direction": "reverse",
-        "gene_target": "mito 16S",
-        "citation": "Clarke et al (2017) via paper_61",
-        "hmm_name": "16S_rRNA_mito",
-        "start": 1377,
-        "end": 1393,
-        "region": null
-    },
-    {
-        "name": "Insect_16S_F",
-        "sequence": "TGCAAAGGTAGCATAATMATTAG",
-        "direction": "forward",
-        "gene_target": "mito 16S",
-        "citation": "Epp et al (2012) via paper_61",
-        "hmm_name": "16S_rRNA_mito",
-        "start": 942,
-        "end": 964,
-        "region": null
-    },
-    {
-        "name": "Insect_16S_R",
-        "sequence": "TCCATAGGGTCTTCTCGTC",
-        "direction": "reverse",
-        "gene_target": "mito 16S",
-        "citation": "Epp et al (2012) via paper_61",
-        "hmm_name": "16S_rRNA_mito",
-        "start": 1072,
-        "end": 1090,
-        "region": null
-    },
-    {
-        "name": "Mollusk_16S_F",
-        "sequence": "RRWRGACRAGAAGACCCT",
-        "direction": "forward",
-        "gene_target": "mito 16S",
-        "citation": "Klymus et al (2017) via paper_61",
-        "hmm_name": "16S_rRNA_mito",
-        "start": 1070,
-        "end": 1085,
-        "region": null
-    },
-    {
-        "name": "Mollusk_16S_R",
-        "sequence": "ARTCCAACATCGAGGT",
-        "direction": "reverse",
-        "gene_target": "mito 16S",
-        "citation": "Klymus et al (2017) via paper_61",
-        "hmm_name": "16S_rRNA_mito",
-        "start": 1378,
-        "end": 1392,
-        "region": null
-    },
-    {
-        "name": "V5F",
-        "sequence": "ACCTGCCTGCCGATTAGATACCCNGGTAG",
-        "direction": "forward",
-        "gene_target": "16S rRNA",
-        "citation": "paper_64",
-        "hmm_name": "16S_rRNA_bac",
-        "start": 776,
-        "end": 793,
-        "region": "V5-"
-    },
-    {
-        "name": "V6R",
-        "sequence": "ACGCCACCGAGCCGACAGCCATGCANCACCT",
-        "direction": "reverse",
-        "gene_target": "16SrRNA",
-        "citation": "paper_64",
-        "hmm_name": "16S_rRNA_bac",
-        "start": 1036,
-        "end": 1060,
-        "region": "-V6"
-    },
-    {
-        "name": "967F_PP",
-        "sequence": "CNACGCGAAGAACCTTANC",
-        "direction": "forward",
-        "gene_target": "bac 16S rRNA",
-        "citation": "Eren et al (2013) via paper_51",
-        "hmm_name": "16S_rRNA_bac",
-        "start": 958,
-        "end": 975,
-        "region": "V6-"
-    },
-    {
-        "name": "967F_AQ",
-        "sequence": "CTAACCGANGAACCTYACC",
-        "direction": "forward",
-        "gene_target": "bac 16S rRNA",
-        "citation": "Eren et al (2013) via paper_51",
-        "hmm_name": "16S_rRNA_bac",
-        "start": 958,
-        "end": 975,
-        "region": "V6-"
-    },
-    {
-        "name": "967F_U2",
-        "sequence": "CAACGCGMARAACCTTACC",
-        "direction": "forward",
-        "gene_target": "bac 16S rRNA",
-        "citation": "Eren et al (2013) via paper_51",
-        "hmm_name": "16S_rRNA_bac",
-        "start": 958,
-        "end": 975,
-        "region": "V6-"
-    },
-    {
-        "name": "967F_U3",
-        "sequence": "ATACGCGARGAACCTTACC",
-        "direction": "forward",
-        "gene_target": "bac 16S rRNA",
-        "citation": "Eren et al (2013) via paper_51",
-        "hmm_name": "16S_rRNA_bac",
-        "start": 958,
-        "end": 975,
-        "region": "V6-"
-    },
-    {
-        "name": "1046R",
-        "sequence": "CGACRRCCATGCANCACCT",
-        "direction": "reverse",
-        "gene_target": "bac 16S rRNA",
-        "citation": "Eren et al (2013) via paper_51",
-        "hmm_name": "16S_rRNA_bac",
-        "start": 1036,
-        "end": 1054,
-        "region": "-V6"
     },
     {
         "name": "jgHCO2198",
@@ -590,7 +392,7 @@
         "citation": "Zeale et al. (2011)",
         "hmm_name": "COI_mito",
         "start": 325,
-        "end": 347,
+        "end": 348,
         "region": "COI"
     },
     {
@@ -649,48 +451,202 @@
         "region": "COI"
     },
     {
-        "name": "515F_18S",
-        "sequence": "GTGYCAGCMGCCGCGGTAA",
+        "name": "16Sar",
+        "sequence": "CGCCTGTTTATCAAAAACAT",
         "direction": "forward",
-        "gene_target": "euk 18S rRNA",
-        "citation": "doi: 10.1128/mSystems.00009-15; 515F-Y binding site on 18S, for the 18S reads of 515F-Y/926R data (reads split by rule amplicon_split_16S_18S)",
-        "hmm_name": "18S_rRNA_euk",
-        "start": 566,
-        "end": 584,
-        "region": "V4-V5"
+        "gene_target": "mito 16S",
+        "citation": "paper_15 / Palumbi et al. (1996)",
+        "hmm_name": "16S_rRNA_mito",
+        "start": 848,
+        "end": 867,
+        "region": null
     },
     {
-        "name": "926R_18S",
-        "sequence": "CCGTCAATTCMTTTRAGT",
+        "name": "16Sab",
+        "sequence": "GCCGGTCTGAACTCAGATCACGT",
         "direction": "reverse",
-        "gene_target": "euk 18S rRNA",
-        "citation": "None; 926R binding site on 18S, for the 18S reads of 515F-Y/926R data (reads split by rule amplicon_split_16S_18S)",
-        "hmm_name": "18S_rRNA_euk",
-        "start": 1153,
-        "end": 1170,
-        "region": "V4-V5"
+        "gene_target": "mito 16S",
+        "citation": "paper_15 / Palumbi et al. (1996)",
+        "hmm_name": "16S_rRNA_mito",
+        "start": 1453,
+        "end": 1475,
+        "region": null
     },
     {
-        "name": "ITS1",
-        "sequence": "TCCGTAGGTGAACCTGCGG",
+        "name": "16Sbr-H",
+        "sequence": "CCGGTCTGAACTCAGATCACGT",
+        "direction": "reverse",
+        "gene_target": "mito 16S",
+        "citation": "paper_2 / doi: 10.1371/journal.pone.0177643",
+        "hmm_name": "16S_rRNA_mito",
+        "start": 1453,
+        "end": 1474,
+        "region": null
+    },
+    {
+        "name": "Copepod_16S_F",
+        "sequence": "TAAGGTAGCATARTAATTWG",
         "direction": "forward",
-        "gene_target": "euk ITS",
-        "citation": "White et al. (1990); coordinates on the nominal ITS_euk frame",
-        "hmm_name": "ITS_euk",
-        "start": 21,
-        "end": 39,
-        "region": "ITS"
+        "gene_target": "mito 16S",
+        "citation": "Clarke et al (2017) via paper_61",
+        "hmm_name": "16S_rRNA_mito",
+        "start": 945,
+        "end": 964,
+        "region": null
     },
     {
-        "name": "ITS4",
-        "sequence": "TCCTCCGCTTATTGATATGC",
+        "name": "Copepod_16S_R",
+        "sequence": "TAATTCAACATCGAGGTC",
         "direction": "reverse",
-        "gene_target": "euk ITS",
-        "citation": "White et al. (1990); coordinates on the nominal ITS_euk frame",
-        "hmm_name": "ITS_euk",
-        "start": 961,
-        "end": 980,
-        "region": "ITS"
+        "gene_target": "mito 16S",
+        "citation": "Clarke et al (2017) via paper_61",
+        "hmm_name": "16S_rRNA_mito",
+        "start": 1377,
+        "end": 1394,
+        "region": null
+    },
+    {
+        "name": "Insect_16S_F",
+        "sequence": "TGCAAAGGTAGCATAATMATTAG",
+        "direction": "forward",
+        "gene_target": "mito 16S",
+        "citation": "Epp et al (2012) via paper_61",
+        "hmm_name": "16S_rRNA_mito",
+        "start": 942,
+        "end": 964,
+        "region": null
+    },
+    {
+        "name": "Insect_16S_R",
+        "sequence": "TCCATAGGGTCTTCTCGTC",
+        "direction": "reverse",
+        "gene_target": "mito 16S",
+        "citation": "Epp et al (2012) via paper_61",
+        "hmm_name": "16S_rRNA_mito",
+        "start": 1072,
+        "end": 1090,
+        "region": null
+    },
+    {
+        "name": "Mollusk_16S_F",
+        "sequence": "RRWRGACRAGAAGACCCT",
+        "direction": "forward",
+        "gene_target": "mito 16S",
+        "citation": "Klymus et al (2017) via paper_61",
+        "hmm_name": "16S_rRNA_mito",
+        "start": 1068,
+        "end": 1085,
+        "region": null
+    },
+    {
+        "name": "Mollusk_16S_R",
+        "sequence": "ARTCCAACATCGAGGT",
+        "direction": "reverse",
+        "gene_target": "mito 16S",
+        "citation": "Klymus et al (2017) via paper_61",
+        "hmm_name": "16S_rRNA_mito",
+        "start": 1378,
+        "end": 1393,
+        "region": null
+    },
+    {
+        "name": "SPH16S_F",
+        "sequence": "TAGGGGAAGGTATGAATGGTTTG",
+        "direction": "forward",
+        "gene_target": "mito 16S",
+        "citation": "Klymus et al (2017) aka paper_2",
+        "hmm_name": "16S_rRNA_mito",
+        "start": null,
+        "end": null,
+        "region": null
+    },
+    {
+        "name": "SPH16S_R",
+        "sequence": "ACATCGAGGTCGCAACC",
+        "direction": "reverse",
+        "gene_target": "mito 16S",
+        "citation": "Klymus et al (2017) aka paper_2",
+        "hmm_name": "16S_rRNA_mito",
+        "start": 1371,
+        "end": 1387,
+        "region": null
+    },
+    {
+        "name": "V5F",
+        "sequence": "ACCTGCCTGCCGATTAGATACCCNGGTAG",
+        "direction": "forward",
+        "gene_target": "16S rRNA",
+        "citation": "paper_64",
+        "hmm_name": "16S_rRNA_bac",
+        "start": 770,
+        "end": 793,
+        "region": "V5-"
+    },
+    {
+        "name": "V6R",
+        "sequence": "ACGCCACCGAGCCGACAGCCATGCANCACCT",
+        "direction": "reverse",
+        "gene_target": "16SrRNA",
+        "citation": "paper_64",
+        "hmm_name": "16S_rRNA_bac",
+        "start": 1036,
+        "end": 1069,
+        "region": "-V6"
+    },
+    {
+        "name": "967F_PP",
+        "sequence": "CNACGCGAAGAACCTTANC",
+        "direction": "forward",
+        "gene_target": "bac 16S rRNA",
+        "citation": "Eren et al (2013) via paper_51",
+        "hmm_name": "16S_rRNA_bac",
+        "start": 957,
+        "end": 975,
+        "region": "V6-"
+    },
+    {
+        "name": "967F_AQ",
+        "sequence": "CTAACCGANGAACCTYACC",
+        "direction": "forward",
+        "gene_target": "bac 16S rRNA",
+        "citation": "Eren et al (2013) via paper_51",
+        "hmm_name": "16S_rRNA_bac",
+        "start": 957,
+        "end": 975,
+        "region": "V6-"
+    },
+    {
+        "name": "967F_U2",
+        "sequence": "CAACGCGMARAACCTTACC",
+        "direction": "forward",
+        "gene_target": "bac 16S rRNA",
+        "citation": "Eren et al (2013) via paper_51",
+        "hmm_name": "16S_rRNA_bac",
+        "start": 957,
+        "end": 975,
+        "region": "V6-"
+    },
+    {
+        "name": "967F_U3",
+        "sequence": "ATACGCGARGAACCTTACC",
+        "direction": "forward",
+        "gene_target": "bac 16S rRNA",
+        "citation": "Eren et al (2013) via paper_51",
+        "hmm_name": "16S_rRNA_bac",
+        "start": 957,
+        "end": 975,
+        "region": "V6-"
+    },
+    {
+        "name": "1046R",
+        "sequence": "CGACRRCCATGCANCACCT",
+        "direction": "reverse",
+        "gene_target": "bac 16S rRNA",
+        "citation": "Eren et al (2013) via paper_51",
+        "hmm_name": "16S_rRNA_bac",
+        "start": 1036,
+        "end": 1054,
+        "region": "-V6"
     },
     {
         "name": "MiFish-U-F",
@@ -700,18 +656,7 @@
         "citation": "Miya et al. (2015) doi:10.1098/rsos.150088",
         "hmm_name": "12S_rRNA_mito",
         "start": 224,
-        "end": 244,
-        "region": null
-    },
-    {
-        "name": "MiFish-U-F_T2C",
-        "sequence": "GCCGGTAAAACTCGTGCCAGC",
-        "direction": "forward",
-        "gene_target": "mito 12S",
-        "citation": "MiFish-U-F (Miya et al. 2015) with T2C, as found at the start of all set_129 reads",
-        "hmm_name": "12S_rRNA_mito",
-        "start": 224,
-        "end": 244,
+        "end": 245,
         "region": null
     },
     {
@@ -726,17 +671,6 @@
         "region": null
     },
     {
-        "name": "MiFish-U-R_20",
-        "sequence": "CATAGTGGGGTATCTAATCC",
-        "direction": "reverse",
-        "gene_target": "mito 12S",
-        "citation": "5' 20 nt of MiFish-U-R (Miya et al. 2015), the primer at the start of all set_129 rev reads",
-        "hmm_name": "12S_rRNA_mito",
-        "start": 432,
-        "end": 451,
-        "region": null
-    },
-    {
         "name": "MiFish-E-F",
         "sequence": "GTTGGTAAATCTCGTGCCAGC",
         "direction": "forward",
@@ -744,7 +678,7 @@
         "citation": "Miya et al. (2015) doi:10.1098/rsos.150088",
         "hmm_name": "12S_rRNA_mito",
         "start": 224,
-        "end": 244,
+        "end": 245,
         "region": null
     },
     {
@@ -757,5 +691,71 @@
         "start": 425,
         "end": 451,
         "region": null
+    },
+    {
+        "name": "MiFish-U-F_T2C",
+        "sequence": "GCCGGTAAAACTCGTGCCAGC",
+        "direction": "forward",
+        "gene_target": "mito 12S",
+        "citation": "Miya et al. (2015) doi:10.1098/rsos.150088",
+        "hmm_name": "12S_rRNA_mito",
+        "start": 224,
+        "end": 245,
+        "region": null
+    },
+    {
+        "name": "MiFish-U-R_20",
+        "sequence": "CATAGTGGGGTATCTAATCC",
+        "direction": "reverse",
+        "gene_target": "mito 12S",
+        "citation": "Miya et al. (2015) doi:10.1098/rsos.150088",
+        "hmm_name": "12S_rRNA_mito",
+        "start": 432,
+        "end": 451,
+        "region": null
+    },
+    {
+        "name": "515F",
+        "sequence": "GTGYCAGCMGCCGCGGTAA",
+        "direction": "forward",
+        "gene_target": "euk 18S rRNA",
+        "citation": "doi: 10.1128/mSystems.00009-15",
+        "hmm_name": "18S_rRNA_euk",
+        "start": 566,
+        "end": 584,
+        "region": "V4-"
+    },
+    {
+        "name": "926R",
+        "sequence": "CCGTCAATTCMTTTRAGT",
+        "direction": "reverse",
+        "gene_target": "euk 18S rRNA",
+        "citation": null,
+        "hmm_name": "18S_rRNA_euk",
+        "start": 1153,
+        "end": 1170,
+        "region": "-V5"
+    },
+    {
+        "name": "ITS1",
+        "sequence": "TCCGTAGGTGAACCTGCGG",
+        "direction": "forward",
+        "gene_target": "euk ITS",
+        "citation": "White et al. (1990)",
+        "hmm_name": "ITS_euk",
+        "start": 21,
+        "end": 39,
+        "region": "ITS"
+    },
+    {
+        "name": "ITS4",
+        "sequence": "TCCTCCGCTTATTGATATGC",
+        "direction": "reverse",
+        "gene_target": "euk ITS",
+        "citation": "White et al. (1990)",
+        "hmm_name": "ITS_euk",
+        "start": 961,
+        "end": 980,
+        "region": "ITS"
     }
 ]
