@@ -145,8 +145,6 @@ def read_google_sheet(file_name):
     with open(file_name) as ifile:
         cols = ifile.readline().strip().split('\t')
 
-        names = set()
-        seqs = set()
         for lnum, line in enumerate(ifile, start=2):
             line = line.strip()
             if not line or line.startswith('#'):
@@ -167,25 +165,9 @@ def read_google_sheet(file_name):
             for old, new in RENAMING:
                 row[new] = row.pop(old)
 
-            name = row['name']
-            if not name:
-                print(f'WARNING: name missing on line {lnum}, skipping')
+            if row['name'] is None:
+                print(f'[WARNING] name missing on line {lnum}, skipping')
                 continue
-            if name in names:
-                print(f'WARNING: duplicate name: {name} (skipping line '
-                      f'{lnum})')
-                continue
-            else:
-                names.add(name)
-
-            if seq := row['sequence']:
-                if seq in seqs:
-                    print(f'WARNING: duplicate sequence: skipping line {lnum}')
-                    continue
-                else:
-                    seqs.add(seq)
-            else:
-                row['sequence'] = None
 
             if row['start'] is not None:
                 row['start'] = int(row['start'])
@@ -193,8 +175,22 @@ def read_google_sheet(file_name):
             if row['end'] is not None:
                 row['end'] = int(row['end'])
 
-            row = {k: v for k, v in row.items() if k in field_names}
-            primers.append(Primer(**row))
+            try:
+                obj = Primer(**{k: v for k, v in row.items() if k in field_names})
+            except ValueError as e:
+                print(f'[WARNING]: Bad data at line {lnum}: {e} (skipping)')
+                continue
+
+            for other in [i for i in primers if obj.name == i.name]:
+                if obj.sequence != other.sequence:
+                    print(f'[WARNING]: At line {lnum}: Primer with name "{obj.name}" '
+                          f'already exists with different sequence (skipping)')
+                    continue
+                if obj.hmm_name == other.hmm_name:
+                    print(f'[WARNING]: At line {lnum}: Primer "{obj.name}" is '
+                          f'duplicate (skipping)')
+
+            primers.append(obj)
 
     print(f'read {len(primers)} primer records')
     return primers
