@@ -2,6 +2,8 @@
 Dispatch dada2 jobs for a dataset
 """
 import argparse
+from collections import Counter
+from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
 import filecmp
@@ -106,13 +108,9 @@ def make(
 
     if (out_assignments := Path(out_assignments)).is_file():
         # honor existing SKIP overrides
-        overrides = get_assignments(
-            path=out_assignments,
-            manual_overrides_only=True,
-        )
+        overrides = AssignmentSet(out_assignments).get_manual_overrides()
         for row in data:
-            if row['sample'] in overrides:
-                row['override'] = overrides[row['sample']]
+            row['override'] = overrides.get((row['sample'], row['assignment']), '')
 
     groups = dispatch(data)
     write_assignments(data, groups, out_assignments)
@@ -151,12 +149,17 @@ def load_target_table(input_file):
                 start, end = \
                     hmm.get_target_interval(row['fwd_primer'], row['rev_primer'])
                 layout = Assignment.LAYOUT(row['layout'])
+                concat = False
                 if layout is Assignment.LAYOUT.single:
                     swapped = False
                     rc_mode = row['model_rc']
                 elif layout is Assignment.LAYOUT.paired:
                     swapped = row['swapped']
                     rc_mode = False
+                    if row.get('overlap_start') and row.get('overlap_end'):
+                        if int(row['overlap_end']) - int(row['overlap_start']) < 0:
+                            # set concat mode if a gap is known, else keep default
+                            concat = True
 
                 row['assignment'] = Assignment(
                     hmm.name, start, end,
@@ -167,6 +170,7 @@ def load_target_table(input_file):
                     rev_clean=row['rev_clean'],
                     swapped=swapped,
                     rc_mode=rc_mode,
+                    concat=concat,
                 )
 
             row.setdefault('override', '')
@@ -247,7 +251,8 @@ class Assignment(metaclass=UniqueAndSpecial):
     """ Representation of a sample's target assignment """
     # Read-mode indicator codes for string representation:
     single = r'(?P<single>-(-|(?P<rc_mode>x))-)'  # --- or -x-
-    paired = r'(?P<paired>=(=|(?P<swapped>s))=)'  # === or =s=
+    # === or =s= or =|s= or =|=
+    paired = r'(?P<paired>=(=|(?P<cat1>\|)?(?P<swapped>s)|(?P<cat2>\|))=)'
     primer_name = r'[a-zA-Z0-9_-]+'  # a single primer name
     primer_list = rf'{primer_name}(,{primer_name})*'
     fwd = rf'((?P<fwd_dirty>{primer_list})|\[(?P<fwd_clean>{primer_list})\])'
@@ -273,6 +278,7 @@ class Assignment(metaclass=UniqueAndSpecial):
         rev_clean=True,
         swapped=False,
         rc_mode=False,
+        concat=False,
         special=None,
     ):
         if special is not None:
@@ -317,8 +323,11 @@ class Assignment(metaclass=UniqueAndSpecial):
             raise ValueError('can not be swapped w/single layout')
         if rc_mode and self.layout is self.LAYOUT.paired:
             raise ValueError('can not be in rc_mode w/paired layout')
+        if concat and self.layout is self.LAYOUT.single:
+            raise ValueError('can not have concat mode w/single layout')
         self.swapped = swapped
         self.rc_mode = rc_mode
+        self.concat = concat
         self.special = None
 
     def __str__(self):
@@ -333,6 +342,9 @@ class Assignment(metaclass=UniqueAndSpecial):
         else:
             return f'{type(self).__name__}("{self}")'
 
+    def __hash__(self):
+        return hash(str(self))
+
     def __eq__(self, other):
         return str(self) == str(other)
 
@@ -340,7 +352,10 @@ class Assignment(metaclass=UniqueAndSpecial):
         if self.layout == self.LAYOUT.single:
             infix = '-x-' if self.rc_mode else '---'
         elif self.layout == self.LAYOUT.paired:
-            infix = '=s=' if self.swapped else '==='
+            if self.concat:
+                infix = '=|s=' if self.swapped else '=|='
+            else:
+                infix = '=s=' if self.swapped else '==='
         else:
             raise ValueError('invalid case')
 
@@ -380,6 +395,7 @@ class Assignment(metaclass=UniqueAndSpecial):
 
         kwargs.swapped = False if read_mode['swapped'] is None else True
         kwargs.rc_mode = False if read_mode['rc_mode'] is None else True
+        kwargs.concat = any((read_mode['cat1'], read_mode['cat2']))
         if read_mode['single'] is None and read_mode['paired'] is not None:
             kwargs.layout = cls.LAYOUT.paired
         elif read_mode['single'] is not None and read_mode['paired'] is None:
@@ -410,12 +426,181 @@ class Assignment(metaclass=UniqueAndSpecial):
         return f'{self.hmm}.{self.start}-{self.end}'
 
 
+class AssignmentSet(Mapping):
+    def __init__(self, path):
+        """ create an instance from a target assignment file """
+        self._manual_overrides = {}
+        self._groups = {}
+        self._sample_ids = set()
+
+        with open(path) as ifile:
+            for lnum, line in enumerate(ifile, start=1):
+                # The parsing below tolerates a bit, since the file may be manually
+                # edited
+                line = line.strip()
+                if line.startswith('#') or not line:
+                    continue
+
+                # require two fields, override is an optional third field,
+                # ignore anything beyond that (could be used for a comment)
+                # Delimiter is any blank space
+                sample_id, spec, *override = line.split(maxsplit=3)
+
+                if sample_id == 'sample' and spec == 'assignment' and not self:
+                    # header line
+                    continue
+
+                override = ' '.join(override)
+                override, _, _ = override.partition('#')  # remove any comment
+                override = override.strip()
+
+                if override:
+                    orig_spec = spec
+                    spec = override.removeprefix(AUTO_OVERRIDE_PREFIX)
+                else:
+                    orig_spec = None
+
+                if not spec:
+                    raise RuntimeError(f'empty assignment at line {lnum} in {path}')
+
+                try:
+                    assignment = Assignment(spec)
+                except InvalidAssignment as e:
+                    print(f'[ERROR] Failed parsing the assignment ({sample_id=}) '
+                          f'on line {lnum}: {e}')
+                    assignment = Assignment.INVALID
+                    manual_override = False
+                else:
+                    if override and not override.startswith(AUTO_OVERRIDE_PREFIX):
+                        manual_override = True
+                    else:
+                        manual_override = False
+
+                self._sample_ids.add(sample_id)
+
+                if manual_override:
+                    try:
+                        orig = Assignment(orig_spec)
+                    except InvalidAssignment:
+                        orig = None
+                    self._manual_overrides[(sample_id, orig)] = assignment
+
+                    if assignment is Assignment.SKIP:
+                        if sample_id in self.get_skips(inclusive=True):
+                            # both assignments of a read split case got
+                            # overridden as SKIP, an odd corner case, do not
+                            # add this one as it will raise a duplicate error
+                            continue
+
+                try:
+                    self._add(sample_id, assignment)
+                except ValueError as e:
+                    raise RuntimeError(f'in {path} line {lnum}: {e}') from e
+
+    def _add(self, sample_id, assignment):
+        if assignment not in self._groups:
+            self._groups[assignment] = set()
+
+        if sample_id in self._groups[assignment]:
+            breakpoint()
+            raise ValueError('duplicate')
+
+        self._groups[assignment].add(sample_id)
+
+    def __len__(self):
+        return len(self._sample_ids)
+
+    def __iter__(self):
+        return iter(self._sample_ids)
+
+    def __getitem__(self, key):
+        """
+        get proper assignment
+
+        Key can be a sample_id or a tuple of sample_id and secondary key (HMM name)
+        """
+        if isinstance(key, str):
+            # just a sample ID, see if there is a unique full key
+            values = [
+                assignment
+                for assignment, group in self._groups.items()
+                if key in group and not assignment.special
+            ]
+        else:
+            sample_id, secondary_key = key
+            values = [
+                assignment
+                for assignment, group in self._groups.items()
+                if not assignment.special and assignment.hmm.name == secondary_key
+                and sample_id in group
+            ]
+        match len(values):
+            case 0: raise KeyError(key)
+            case 1: return values[0]
+            case _: raise KeyError(f'multiple values for {key}')
+
+    def get_list(self, sample_id):
+        """ get all assignments and always return as a list """
+        return [
+            assignment
+            for assignment, group in self._groups.items()
+            if sample_id in group
+        ]
+
+    def list(self):
+        """ Return all proper assignments """
+        return [
+            (sample_id, a)
+            for sample_id in self
+            for a in self.get_list(sample_id)
+            if not a.special
+        ]
+
+    def get_skips(self, inclusive=False):
+        """
+        Get list of sample IDs to skip
+
+        inclusive (bool):
+            If True and a sample has multiple assignments one of which is not a
+            skip, then it is not included here.
+        """
+        return [
+            i for i in self._groups.get(Assignment.SKIP, [])
+            if all(j.special for j in self.get_list(i))
+        ]
+
+    def get_manual_overrides(self):
+        return self._manual_overrides
+
+    def has_unknowns(self):
+        return Assignment.UNKNOWN in self._groups
+
+    def samples_with_spec(self, target_spec):
+        """
+        Return IDs of samples with assignment equal to give spec
+
+            spec: A str, indicating a dada2 run, so hmm and coordinates,
+            without the primer/mode part.
+        """
+        for assignment, group in self._groups.items():
+            if not assignment.special and assignment.target == target_spec:
+                return list(group)
+        return []
+
+    def get_stats(self):
+        """ Get assignments statistics """
+        counts = Counter()
+        for assignment, group in self._groups.items():
+            counts[assignment] = len(group)
+        return counts
+
+
 def dispatch(data):
     """ Partition the samples and apply auto overrides """
     print('Dispatching...')
     groups = {}
     for row in data:
-        assignment = row['assignment']
+        assignment = row['override'] or row['assignment']
         if assignment.special:
             target = str(assignment)  # e.g. "UNKNOWN"
             mode = None
@@ -558,6 +743,13 @@ def get_dada2_input(data):
         info = {
             'sample': row['sample'],
         }
+        info['target'] = assignment.target
+
+        split_infix = ''
+        if 'split' in row:
+            if row['split']:
+                # extra infix for the secondary side of split
+                split_infix = assignment.hmm.name + '_'
 
         if row['layout'] == 'paired':
             # set default blank values
@@ -592,8 +784,8 @@ def get_dada2_input(data):
                     for key in EXTRA_KEYS_PAIRED:
                         info[key] = row[key]
 
-            fwd_fq = f'{prefix}_{fwd_infix}_reads.fastq.gz'
-            rev_fq = f'{prefix}_{rev_infix}_reads.fastq.gz'
+            fwd_fq = f'{prefix}_{fwd_infix}_{split_infix}reads.fastq.gz'
+            rev_fq = f'{prefix}_{rev_infix}_{split_infix}reads.fastq.gz'
 
             # Modulo starting with amplicons/ these must correspond to output
             # files of Snakemake rule get_reads_paired or remove_primers_pe

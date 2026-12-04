@@ -10,6 +10,7 @@ from statistics import mean
 import sys
 
 from ..utils import logme, UsageError
+from .hmm import HMM
 
 
 TEST_FILE_PATTERN = 'guess*{sample_id}.txt'
@@ -44,7 +45,10 @@ INFILE_TAIL = Path('detect_region') / 'target_info.json'
 
 
 @logme()
-def main(infiles, output=None, dataset=None, project_dir=None):
+def main(infiles, output=None, split_config=None, dataset=None, project_dir=None):
+    if split_config is None:
+        split_config = {}
+
     # 1. get input files if needed
     if infiles is None:
         if project_dir is None:
@@ -69,9 +73,14 @@ def main(infiles, output=None, dataset=None, project_dir=None):
         else:
             samp_ids.append(i)
 
-    data = zip(samp_ids, collect_target_data(infiles), strict=True)
+    data = list(zip(samp_ids, collect_target_data(infiles), strict=True))
 
-    # 3. sort data by target and numeric sample ID:
+    # 3. Add secondary (split) targets (if any)
+    for samp_id, info in data.copy():
+        if secondary := get_secondary_target_info(info, split_config):
+            data.append((samp_id, secondary))
+
+    # 4. sort data by target and numeric sample ID:
     order_by = ('layout', 'model_name', 'fwd_primer', 'rev_primer')
     """ should be keys in target_info files, with str values """
 
@@ -91,6 +100,48 @@ def main(infiles, output=None, dataset=None, project_dir=None):
     return
     agg_data = aggregate(data, dataset=dataset)
     write_output(agg_data, output)
+
+
+def get_secondary_target_info(info1, split_config):
+    """
+    Return the secondary (split) target, if one is configured, otherwise return None.
+    """
+    target = '.'.join((info1['model_name'], info1['fwd_primer'], info1['rev_primer']))
+    conf = split_config.get(target)
+    if not conf:
+        return None
+
+    try:
+        hmm, fwd_primer, rev_primer = HMM.parse_target(conf['target'])
+    except LookupError as e:
+        raise ValueError(f'bad amplicon split configuration: {e}: {conf}')
+
+    # copy clean status etc. from primary target
+    info2 = info1.copy()
+    for i in ['overlap_pct', 'gap', 'fwd_distance', 'rev_distance']:
+        # Remove bits not needed (TODO?) and not overritten below
+        info2.pop(i, None)
+    info2['model_name'] = hmm.name
+    info2['fwd_primer'] = fwd_primer.name
+    info2['rev_primer'] = rev_primer.name
+
+    # start/end: assume good data based on good original target
+    start, end = hmm.get_target_interval(fwd_primer, rev_primer)
+    max_len = end - start
+    # read lengths: these may be difficult to come by, e.g. for 16S->18S split,
+    # target guessing does not give good data for the 18S, so take lengths from
+    # the original target, be aware reads could be longer.
+    fwd_len = min(info1['fwd_hmmto'] - info1['fwd_hmmfrom'], max_len)
+    rev_len = min(info1['rev_hmmto'] - info1['rev_hmmfrom'], max_len)
+
+    info2['fwd_hmmfrom'] = start
+    info2['fwd_hmmto'] = start + fwd_len
+    info2['rev_hmmfrom'] = end - rev_len
+    info2['rev_hmmto'] = end
+    info2['overlap_start'] = max(info2['fwd_hmmfrom'], info2['rev_hmmfrom'])  # noqa:501
+    info2['overlap_end'] = min(info2['fwd_hmmto'], info2['rev_hmmto'])
+    info2['split'] = 'secondary'
+    return info2
 
 
 def find_info_files(project_dir):

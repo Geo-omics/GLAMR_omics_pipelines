@@ -13,9 +13,8 @@ from matplotlib.patches import Patch
 import pandas
 
 from ..utils import logme, UsageError
-from . import dispatch
+from .dispatch import AssignmentSet
 from .alignment import HMMRAlignment
-from .hmm import HMM
 
 
 def cli():
@@ -341,14 +340,12 @@ def multiplot(inputfile, output=None):
     dataset_id = samp_dir.parent.name
     groupings = None
     if infile.is_file():
-        assignments = dispatch.get_assignments(path=infile)
         groupings = {}
-        for sample_id, target in assignments.items():
-            if target in (dispatch.SKIP, dispatch.UNKNOWN):
-                groupings[sample_id] = target
+        for sample_id, assignment in AssignmentSet(infile).list():
+            if assignment.special:
+                groupings[sample_id] = str(assignment)
             else:
-                hmm, _, _ = HMM.parse_target(target)
-                groupings[sample_id] = hmm
+                groupings[sample_id] = assignment.hmm.name
         print('Grouping samples:')
         for grp, cnt in Counter(groupings.values()).items():
             grp_name = getattr(grp, 'name', str(grp))

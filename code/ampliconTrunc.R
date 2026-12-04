@@ -3,7 +3,7 @@
 'Using dada2 with amplicon sequencing data
 
 Usage:
-  ampliconTrunc.R --quality <N> --outdir <PATH> [--cpus <N>] [--concatenate] --assignments <PATH> --input <PATH> [--input-base <PATH>] <target_spec>
+  ampliconTrunc.R --quality <N> --outdir <PATH> [--cpus <N>] --assignments <PATH> --input <PATH> [--input-base <PATH>] <target_spec>
 
 Options:
   -h --help             Show this screen
@@ -17,11 +17,6 @@ Options:
   --input-base <PATH>   Directory to which paths in input data file are relative to. [default: ./]
   -q --quality=<N>      Quality threshold
   --cpus=<N>            Number of threads/cpus [default: 1]
-  --concatenate         Do not merge pairs by overlap, instead truncate fwd and
-                        rev reads independently by quality and concatenate them
-                        (dada2 mergePairs justConcatenate).  This is done
-                        automatically when the reads are not expected to
-                        overlap enough, e.g. for long amplicons.
 ' -> doc
 
 library(Rcpp)
@@ -53,12 +48,22 @@ assignments <- read.delim(
     mutate(override = sub('^__AUTO__', '', override)) |>
     mutate(assigned=if_else(override == "", assignment, override, missing=assignment)) |>
     # remove primer info, if any
-    mutate(assigned=sub(':.*$', '', assigned)) |>
-    filter(assigned==args$target_spec)
+    mutate(target=sub(':.*$', '', assigned)) |>
+    filter(target==args$target_spec)
 
 if (nrow(assignments) == 0) {
     stop('no samples where assigned to given target')
 }
+
+assignments$concat = grepl(":.+=[|].?=", assignments$assigned)
+if (all(assignments$concat)) {
+    concatenate = TRUE
+} else if (!any(assignments$concat)) {
+    concatenate = FALSE
+} else {
+    stop('concatenation bit is inconsistent across samples')
+}
+cat('Concatenation mode: ', concatenate, '\n', sep='')
 
 samples <- read.delim(
     args$input,
@@ -76,11 +81,11 @@ if ('single_fastq' %in% colnames(samples)) {
 }
 
 samples <- samples |>
+    filter(target == args$target_spec) |>
     semi_join(assignments, by=join_by('sample')) |>
     mutate(filt_reads_fwd=str_glue('{args$outdir}/filtered/{sample}_fwd.fastq.gz')) |>
     mutate(filt_reads_rev=str_glue('{args$outdir}/filtered/{sample}_rev.fastq.gz')) |>
     # below: paste input_base and paths, but respect absolute paths in data,
-    # make some effort to avoid double slashes
     mutate(fwd_fastq=if_else(str_starts(fwd_fastq, '/'),
                             fwd_fastq,
                             file.path(args$input_base, fwd_fastq))) |>
@@ -190,11 +195,9 @@ overlap_len = end_overlap_hmm - begin_overlap_hmm
 cat('  hmm/fwds:', fwd_start, '-', fwd_end, '\n')
 cat('  hmm/revs:', rev_start, '-', rev_end, '\n')
 cat('  hmm/over:', begin_overlap_hmm, '-', end_overlap_hmm, ' (length:', overlap_len, ')', '\n')
-concatenate = args$concatenate
 if (!concatenate && overlap_len < MIN_OVERLAP) {
-    cat("  Not enough overlap for merging (expected ", MIN_OVERLAP, "+, overlap is ", overlap_len,
-        "), switching to concatenating fwd and rev reads\n", sep='')
-    concatenate = TRUE
+    stop("  Not enough overlap for merging (expected ", MIN_OVERLAP, "+, overlap is ", overlap_len,
+         "), suggesting overriding the target spec!\n")
 }
 # Note: length of start and end on hmm does not necessarily correlate with length of start and end on seq
 

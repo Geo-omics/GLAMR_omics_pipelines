@@ -17,7 +17,6 @@ import pypelib.amplicon.guess_target
 import pypelib.amplicon.hmm_check_asvs
 import pypelib.amplicon.hmm_summarize
 import pypelib.amplicon.remove_primers
-import pypelib.amplicon.split18S
 import pypelib.amplicon.tabulate_targets
 from pypelib.config import finish_config_setup
 from pypelib.post import post_production
@@ -4287,11 +4286,7 @@ def get_target_info_files(wc):
     assignments=Path(str(rules.amplicon_dispatch.output.assignments).format(dataset=wc.dataset))
     if assignments.exists():
         # check for manual overrides
-        skips = [
-            sample for sample, assignment
-            in pypelib.amplicon.dispatch.get_assignments(path=assignments).items()
-            if assignment is pypelib.amplicon.dispatch.Assignment.SKIP
-        ]
+        skips = pypelib.amplicon.dispatch.AssignmentSet(assignments).get_skips()
     else:
         skips = []
 
@@ -4328,7 +4323,14 @@ checkpoint amplicon_collect_target_guesses:
         target_tab="data/projects/{dataset}/target_info.tsv"
     resources: mem_mb=100, time_min=5
     log: "logs/amplicon_collect_target_guesses/{dataset}.log"
-    run: pypelib.amplicon.tabulate_targets.main(input, output=output.target_tab, log=log, **wildcards)
+    run:
+        pypelib.amplicon.tabulate_targets.main(
+            input,
+            output=output.target_tab,
+            log=log,
+            split_config=config.get('amplicon_split'),
+            **wildcards,
+        )
 
 
 checkpoint amplicon_dispatch:
@@ -4361,9 +4363,12 @@ rule remove_primers_pe:
     resources: mem_mb=6000, time_min=20
     conda: "config/conda_yaml/cutadapt.yaml"
     benchmark: "benchmarks/remove_primers/{dataset}_{sample_type}_{sample}.tsv"
-    log: "logs/remove_primers/{dataset}_{sample_type}-{sample}.log"
+    log: "logs/remove_primers/{dataset}_{sample_type}_{sample}.log"
     run:
-        assignment = pypelib.amplicon.dispatch.get_assignments(path=input.assignments)[wildcards.sample]
+        assignments = pypelib.amplicon.dispatch.AssignmentSet(input.assignments)
+        # sample's assignment: in case of read-splitting any would do, as they
+        # would share the same bits needed for primer removal
+        assignment = assignments.get_list(wildcards.sample)[0]
         pypelib.amplicon.remove_primers.main_paired(
             assignment,
             input.fwd,
@@ -4388,7 +4393,7 @@ rule remove_primers_se:
     benchmark: "benchmarks/remove_primers/{dataset}_{sample_type}_{sample}.tsv"
     log: "logs/remove_primers/{dataset}_{sample_type}-{sample}.log"
     run:
-        assignment = pypelib.amplicon.dispatch.get_assignments(path=input.assignments)[wildcards.sample]
+        assignment = pypelib.amplicon.dispatch.AssignmentSet(input.assignments)[wildcards.sample]
         pypelib.amplicon.remove_primers.main_single(
             assignment,
             input.single,
@@ -4404,34 +4409,6 @@ rule hmm_summary_plots:
     params:
         project_dir = subpath(output.pdf, parent=True)
     run: pypelib.amplicon.hmm_summarize.multiplot(input[0], output=output.pdf)
-
-
-# Splitting 16S and 18S reads of primer pairs that amplify both (515F-Y/926R),
-# see config['amplicon_split_18S'] and pypelib/amplicon/split18S.py.  The 16S
-# target is processed as usual, the split 18S reads as an extra dada2 target.
-SPLIT_18S = config.get('amplicon_split_18S') or {}
-SPLIT_18S_SPEC = (
-    pypelib.amplicon.dispatch.target2spec(SPLIT_18S['target_18S']) if SPLIT_18S else None
-)
-SPLIT_18S_DIR = "data/projects/{dataset}/split_18S"
-
-
-def get_split_18S_samples(wc):
-    """ Samples of a dataset with reads to split, empty if none """
-    if not SPLIT_18S:
-        return []
-    assignments = checkpoints.amplicon_dispatch.get(dataset=wc.dataset).output.assignments
-    return pypelib.amplicon.split18S.get_split_samples(assignments, SPLIT_18S['targets'])
-
-
-def get_split_18S_input(wc):
-    """ Primer-trimmed reads of a sample, as dispatched for its 16S target """
-    samples_file = checkpoints.amplicon_dispatch.get(dataset=wc.dataset).output.samples
-    with open(samples_file) as ifile:
-        for row in csv.DictReader(ifile, delimiter='\t'):
-            if row['sample'] == wc.sample:
-                return {'fwd': row['fwd_fastq'], 'rev': row['rev_fastq']}
-    raise ValueError(f'{wc.sample} not in {samples_file}')
 
 
 rule bbsplit_16S_18S_refs:
@@ -4474,15 +4451,16 @@ rule amplicon_split_16S_18S:
     18S reads (the 16S target uses all reads as usual, 18S pairs don't merge)
     """
     input:
-        unpack(get_split_18S_input),
         index = rules.bbsplit_16S_18S_index.output,
+        fwd = rules.remove_primers_pe.output.fwd,
+        rev = rules.remove_primers_pe.output.rev,
     output:
-        fwd = SPLIT_18S_DIR + "/reads/{sample}_fwd.fastq.gz",
-        rev = SPLIT_18S_DIR + "/reads/{sample}_rev.fastq.gz",
-        refstats = SPLIT_18S_DIR + "/reads/{sample}_refstats.txt",
+        fwd = "data/projects/{dataset}/{sample_type}/{sample}/reads/clean_fwd_18S_rRNA_euk_reads.fastq.gz",
+        rev = "data/projects/{dataset}/{sample_type}/{sample}/reads/clean_rev_18S_rRNA_euk_reads.fastq.gz",
+        refstats = "data/projects/{dataset}/{sample_type}/{sample}/reads/18S_refstats.txt",
     params:
-        path = rules.bbsplit_16S_18S_index.params.path,
-    log: "logs/amplicon_split_16S_18S/{dataset}_{sample}.log"
+        index_dir = rules.bbsplit_16S_18S_index.params.path,
+    log: "logs/amplicon_split_16S_18S/{dataset}_{sample_type}_{sample}.log"
     conda: "config/conda_yaml/main.yaml"
     threads: 4
     resources: mem_mb=4000, time_min=30
@@ -4492,7 +4470,7 @@ rule amplicon_split_16S_18S:
         # local tmp dir, the split 16S reads are not kept (and NFS can't always rm -rf)
         tmp_dir=$(mktemp -d)
         trap 'rm -rf "$tmp_dir"' EXIT
-        bbsplit.sh -Xmx3g threads={threads} path={params.path} \
+        bbsplit.sh -Xmx3g threads={threads} path={params.index_dir} \
             in={input.fwd} in2={input.rev} \
             basename=$tmp_dir/%_#.fastq.gz \
             ambiguous2=best refstats={output.refstats}
@@ -4507,64 +4485,11 @@ rule amplicon_split_16S_18S:
         """
 
 
-def get_split_18S_reads(wc):
-    files = {}
-    for sample in get_split_18S_samples(wc):
-        for key in ['fwd', 'rev', 'refstats']:
-            path = getattr(rules.amplicon_split_16S_18S.output, key)
-            files[f'{sample}_{key}'] = path.format(dataset=wc.dataset, sample=sample)
-    return files
-
-
-rule amplicon_split_18S_dispatch:
-    """ Dispatch files (as by amplicon_dispatch) for the split 18S reads """
-    input:
-        unpack(get_split_18S_reads),
-        assignments = rules.amplicon_dispatch.output.assignments,
-        target_tab = rules.amplicon_collect_target_guesses.output.target_tab,
-    output:
-        assignments = SPLIT_18S_DIR + "/amplicon_target_assignments.tsv",
-        samples = SPLIT_18S_DIR + "/amplicon_sample_info.tsv",
-        target_tab = SPLIT_18S_DIR + "/target_info.tsv",
-    resources: mem_mb=1000, time_min=10
-    run:
-        samples = get_split_18S_samples(wildcards)
-        pypelib.amplicon.split18S.make(
-            input.assignments,
-            input.target_tab,
-            SPLIT_18S['targets'],
-            SPLIT_18S['target_18S'],
-            reads_files={i: (input[f'{i}_fwd'], input[f'{i}_rev']) for i in samples},
-            refstats_files={i: input[f'{i}_refstats'] for i in samples},
-            min_pairs=int(SPLIT_18S.get('min_pairs', 100)),
-            out_assignments=output.assignments,
-            out_samples=output.samples,
-            out_target_tab=output.target_tab,
-        )
-
-
-def concatenate_pairs(target_spec):
-    """
-    Should dada2 concatenate rather than merge read pairs for this target?
-
-    Yes for the split 18S reads of 515F-Y/926R and for models listed in
-    config['amplicon_concatenate_models'] (e.g. ITS, whose length varies and is
-    often too long for the read pairs to overlap).
-    """
-    if target_spec == SPLIT_18S_SPEC:
-        return True
-    return target_spec.split('.')[0] in (config.get('amplicon_concatenate_models') or [])
-
-
 def get_dada2_input(wc):
     """ collect input files needed for a dada2 job, those of the split 18S reads if applicable """
     dada2_input = checkpoints.amplicon_dispatch.get(**wc).output.dada2_input
     assignments = checkpoints.amplicon_dispatch.get(**wc).output.assignments
-    samples = [
-        k for k, v
-        in pypelib.amplicon.dispatch.get_assignments(path=assignments).items()
-        if v.target == wc.target_spec
-    ]
+    samples = pypelib.amplicon.dispatch.AssignmentSet(assignments).samples_with_spec(wc.target_spec)
     basedir = Path(f'data/projects/{wc.dataset}')
     fastq_files = [
         basedir / i for i
@@ -4572,14 +4497,6 @@ def get_dada2_input(wc):
     ]
     stats_files = expand(rules.raw_reads_stats.output.stats, sample_type=['amplicons'], sample=samples)
 
-    if wc.target_spec == SPLIT_18S_SPEC:
-        split_out = rules.amplicon_split_18S_dispatch.output
-        return {
-            'assignments': split_out.assignments.format(dataset=wc.dataset),
-            'dada2_input': split_out.samples.format(dataset=wc.dataset),  # FIXME: this won't have right format
-            'fastq_files': fastq_files,
-            'stats_files': stats_files,
-        }
     return {
         'assignments': rules.amplicon_dispatch.output.assignments.format(dataset=wc.dataset),
         'dada2_input': rules.amplicon_dispatch.output.dada2_input.format(dataset=wc.dataset),
@@ -4598,7 +4515,6 @@ rule amplicon_dada2_target:
         fastq_base_dir = "data/projects/{dataset}",
         outdir = subpath(output.abund, parent=True),
         quality_threshold=25,
-        concatenate = lambda wc: '--concatenate' if concatenate_pairs(wc.target_spec) else '',
     log: "logs/dada2/{dataset}_{target_spec}.log"
     benchmark: "benchmarks/amplicon_dada2_target/{dataset}_{target_spec}.txt"
     container: "docker://eandersk/r_microbiome"
@@ -4614,7 +4530,6 @@ rule amplicon_dada2_target:
             --input {input.dada2_input} \
             --input-base {params.fastq_base_dir} \
             --cpus {threads} \
-            {params.concatenate} \
             {wildcards.target_spec}
         status=$?
         python3 -m pypelib.amplicon.finish_read_counts {params.outdir}/track_read_counts.tsv {input.stats_files} > {output.read_counts}
@@ -4966,27 +4881,24 @@ def get_dada2_output(wc):
     RuntimeError prompting to manually curate the target assignment file.
     """
     assignment_file = Path(checkpoints.amplicon_dispatch.get(**wc).output.assignments)
-    assignments = pypelib.amplicon.dispatch.get_assignments(path=assignment_file)
+    assignments = pypelib.amplicon.dispatch.AssignmentSet(assignment_file)
 
     wc_str = ' '.join(f'{k}={v}' for k, v in wc.items())
-    target_stats = Counter(str(assignments.values()))
+    target_stats = assignments.get_stats()
     print(f'[INFO] target assignments {target_stats}')
-    if bad_count := target_stats.pop(str(pypelib.amplicon.dispatch.Assignment.UNKNOWN), 0):
+    if bad_count := target_stats.pop(pypelib.amplicon.dispatch.Assignment.UNKNOWN, 0):
         print(
             f'[WARNING] ({wc_str}) There are {bad_count} samples that do not '
             f'have an amplicon target assigned.  Manual curation required for '
             f'{assignment_file}'
         )
-    if skip_count := target_stats.pop(str(pypelib.amplicon.dispatch.Assignment.SKIP), 0):
+    if skip_count := target_stats.pop(pypelib.amplicon.dispatch.Assignment.SKIP, 0):
         print(f'[info]: [{wc_str}] {skip_count} samples got excluded from analysis')
-    if invalid_count := target_stats.pop(str(pypelib.amplicon.dispatch.Assignment.INVALID), 0):
+    if invalid_count := target_stats.pop(pypelib.amplicon.dispatch.Assignment.INVALID, 0):
         print(f'[WARNING]: [{wc_str}] {invalid_count} samples with invalid assignments, '
               f'delete the assignment file and re-run the workflow.')
 
-    specs = sorted(set(target_stats))
-    if SPLIT_18S and set(specs) & set(SPLIT_18S['targets']):  # FIXME: targets is now in specs format
-        # extra dada2 job for the 18S reads of 16S+18S primer pairs
-        specs.append(SPLIT_18S_SPEC)  # FIXME: convert into spec fmt first?
+    specs = sorted(i.target for i in set(target_stats))
     if specs:
         print(f'{len(specs)} dada2 job(s) for wildcards: {wc_str}:')
         for i in specs:
@@ -5019,9 +4931,9 @@ rule amplicon_pipeline_dataset:
     output: "data/projects/{dataset}/amplicon_pipeline_done"
     resources: mem_mb=100, time_min=2
     run:
-        assignments = pypelib.amplicon.dispatch.get_assignments(path=input['assignments'])
+        assignments = pypelib.amplicon.dispatch.AssignmentSet(input['assignments'])
 
-        if pypelib.amplicon.dispatch.UNKNOWN in assignments.values():
+        if assignments.has_unknowns():
             # got UNKNOWN -- rule will fail with missing output file
             out_suffix = '.INCOMPLETE'
         else:
@@ -5030,7 +4942,7 @@ rule amplicon_pipeline_dataset:
 
         with open(output[0] + out_suffix, 'w') as ofile:
             ofile.write('** Target Accounting **\nassigned:\n')
-            for k, v in Counter(assignments.values()).items():
+            for k, v in Counter(i for _, i in assignments.list()).items():
                 ofile.write(f'  {k}: {v}\n')
             ofile.write('dada2 out:\n')
             if target_specs := [i for i in input.keys() if i != 'assignments']:

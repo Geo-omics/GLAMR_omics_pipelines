@@ -46,8 +46,8 @@ assignments <- read.delim(
     mutate(override = sub('^__AUTO__', '', override)) |>
     mutate(assigned=if_else(override == "", assignment, override, missing=assignment)) |>
     # remove primer info, if any
-    mutate(assigned=sub(':.*$', '', assigned)) |>
-    filter(assigned==args$target_spec)
+    mutate(target=sub(':.*$', '', assigned)) |>
+    filter(target==args$target_spec)
 
 if (nrow(assignments) == 0) {
     stop('no samples where assigned to given target')
@@ -57,8 +57,9 @@ samples <- read.delim(
     args$input,
     header=TRUE,
 ) |> tibble() |>
-    semi_join(assignments, by=join_by('sample')) %>%
-    mutate(filt_reads_single=str_glue('{args$outdir}/filtered/{sample}_single.fastq.gz')) %>%
+    filter(target == args$target_spec) |>
+    semi_join(assignments, by=join_by('sample')) |>
+    mutate(filt_reads_single=str_glue('{args$outdir}/filtered/{sample}_single.fastq.gz')) |>
     # below: paste input_base and paths, but respect absolute paths in data,
     mutate(single_fastq=if_else(str_starts(single_fastq, '/'),
                                single_fastq,
@@ -122,8 +123,8 @@ single_quality <- singlePlot$data %>%
 
 threshold <- args$quality
 
-# Longest truncation that keeps most reads: filterAndTrim drops reads shorter than truncLen, so a
-# fixed length drops everything when the reads are shorter.
+# Longest truncation that keeps most reads: filterAndTrim drops reads shorter
+# than truncLen, so a fixed length drops everything when the reads are shorter.
 # Trims to keep a certain fraction of the reads (90%); same rule as for paired reads in ampliconTrunc.R.
 MIN_READ_FRAC = 0.9
 read_counts <- singlePlot$data %>% group_by(Cycle) %>% summarize(n = sum(Count)) %>% arrange(Cycle)
