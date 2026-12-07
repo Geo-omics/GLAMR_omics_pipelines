@@ -18,6 +18,7 @@ import pypelib.amplicon.hmm_check_asvs
 import pypelib.amplicon.hmm_summarize
 import pypelib.amplicon.remove_primers
 import pypelib.amplicon.tabulate_targets
+import pypelib.amplicon.tabulate_read_counts
 from pypelib.config import finish_config_setup
 from pypelib.post import post_production
 import pypelib.raw_reads
@@ -4403,6 +4404,34 @@ rule remove_primers_se:
         )
 
 
+def get_clean_reads_files(wc):
+    """
+    Input function for amplicon_clean_reads_stats to get the clean reads files
+
+    Wildcards need to contain sample_type and sample
+    """
+    runinfo = checkpoints.get_runinfo.get(**wc).output[0]
+    match parse_runinfo(runinfo, 'library_layout'):
+        case 'PAIRED':
+            return rules.remove_primers_pe.output
+        case 'SINGLE':
+            return rules.remove_primers_se.output
+        case other:
+            raise ValueError(f'unsupported library layout: {other}')
+
+
+rule amplicon_clean_reads_stats:
+    """
+    Create read-count statistics for cleaned amplicon fastq files
+    """
+    input: get_clean_reads_files
+    output:
+        stats = "data/projects/{dataset}/{sample_type}/{sample}/reads/clean_stats.tsv"
+    conda: "config/conda_yaml/seqkit.yaml"
+    resources: mem_mb=100, time_min=1
+    run: pypelib.raw_reads.make_stats(input, output.stats, keep_existing=True)
+
+
 rule hmm_summary_plots:
     input: rules.amplicon_dispatch.output.assignments
     output: pdf = "data/projects/{dataset}/hmm_summary_plots.pdf"
@@ -4495,13 +4524,11 @@ def get_dada2_input(wc):
         basedir / i for i
         in pypelib.amplicon.dispatch.get_fastq_files(dada2_input, samples)
     ]
-    stats_files = expand(rules.raw_reads_stats.output.stats, sample_type=['amplicons'], sample=samples)
 
     return {
         'assignments': rules.amplicon_dispatch.output.assignments.format(dataset=wc.dataset),
         'dada2_input': rules.amplicon_dispatch.output.dada2_input.format(dataset=wc.dataset),
         'fastq_files': fastq_files,
-        'stats_files': stats_files,
     }
 
 
@@ -4510,7 +4537,7 @@ rule amplicon_dada2_target:
     output:
         seqs = "data/projects/{dataset}/dada2.{target_spec}/rep_seqs.fasta",
         abund = "data/projects/{dataset}/dada2.{target_spec}/asv_table.tsv",
-        read_counts = "data/projects/{dataset}/dada2.{target_spec}/read_counts.tsv",
+        read_counts = "data/projects/{dataset}/dada2.{target_spec}/track_read_counts.tsv",
     params:
         fastq_base_dir = "data/projects/{dataset}",
         outdir = subpath(output.abund, parent=True),
@@ -4532,12 +4559,38 @@ rule amplicon_dada2_target:
             --cpus {threads} \
             {wildcards.target_spec}
         status=$?
-        python3 -m pypelib.amplicon.finish_read_counts {params.outdir}/track_read_counts.tsv {input.stats_files} > {output.read_counts}
         if [[ $status -ne 0 ]]; then
             mv -v --backup=numbered -T -- {params.outdir} {params.outdir}_ERROR
             exit $?
         fi
         """
+
+
+def get_tabulate_read_counts_input_files(wc):
+    """ input function to get stats files for samples in dada2 run """
+    assignments = checkpoints.amplicon_dispatch.get(**wc).output.assignments
+    samples = pypelib.amplicon.dispatch.AssignmentSet(assignments).samples_with_spec(wc.target_spec)
+
+    return {
+        'raw_stats': expand(rules.raw_reads_stats.output.stats, sample_type=['amplicons'], sample=samples),
+        'clean_stats': expand(rules.amplicon_clean_reads_stats.output.stats, sample_type=['amplicons'], dataset=[wc.dataset], sample=samples),
+    }
+
+
+rule amplicon_tabulate_read_counts:
+    input:
+        unpack(get_tabulate_read_counts_input_files),
+        read_counts = rules.amplicon_dada2_target.output.read_counts,
+    output:
+        read_counts = "data/projects/{dataset}/dada2.{target_spec}/read_counts.tsv",
+    run:
+        pypelib.amplicon.tabulate_read_counts.main(
+            input.read_counts,
+            input.raw_stats,
+            input.clean_stats,
+            output.read_counts,
+        )
+
 
 rule amplicon_asv_check:
     input: asvs = rules.amplicon_dada2_target.output.seqs
@@ -4910,6 +4963,7 @@ def get_dada2_output(wc):
         files[i] = []
         for j in rules.amplicon_dada2_target.output:
             files[i].append(j.format(dataset=wc.dataset, target_spec=i))
+        files[i].append(rules.amplicon_tabulate_read_counts.output.read_counts.format(dataset=wc.dataset, target_spec=i))
         for j in rules.amplicon_asv_check.output:
             files[i].append(j.format(dataset=wc.dataset, target_spec=i))
         for j in rules.amplicon_dada2_taxonomy_polish.output:
