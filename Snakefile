@@ -4923,15 +4923,50 @@ rule amplicon_dada2_organelle_taxonomy_polish:
     run: pypelib.amplicon.fix_taxonomy.main(input.seqs, input.taxonomy, output.taxonomy)
 
 
-def get_dada2_output(wc):
+def get_target_outputs(wc):
     """
-    input function: get dada2 output files for given dataset
+    input function: get dada2 (and follow-up steps) output files for given dataset
 
     Derives output directory names from the distinct target (from first column)
     in sample listing.
 
     This will also check for missing target assignments and may raise a
     RuntimeError prompting to manually curate the target assignment file.
+    """
+    target = wc.target_spec
+    deps = [
+        rules.amplicon_dada2_target,
+        rules.amplicon_tabulate_read_counts,
+        rules.amplicon_asv_check,
+        rules.amplicon_dada2_taxonomy_polish,
+    ]
+    if target.startswith('COI_mito.'):
+        deps.append(rules.amplicon_coi_asv_check)
+
+    files = [
+        outfile.format(**wc)
+        for rule in deps
+        for outfile in rule.output
+    ]
+    if target.startswith('16S_rRNA_bac.'):
+        for organelle in config.get('amplicon_organelle_taxonomy', {}):
+            for i in rules.amplicon_dada2_organelle_taxonomy_polish.output:
+                files.append(i.format(**wc, organelle=organelle))
+    return files
+
+
+rule amplicon_target:
+    """ complete amplicon pipeline for one target """
+    input: unpack(get_target_outputs)
+    output: touch("data/projects/{dataset}/dada2.{target_spec}/done")
+
+
+def get_all_targets_flag_files(wc):
+    """
+    Input function for amplicon_pipeline_dataset
+
+    Prints samples per target statistics and any warnings about oddities and
+    returns the flag file for each target
     """
     assignment_file = Path(checkpoints.amplicon_dispatch.get(**wc).output.assignments)
     assignments = pypelib.amplicon.dispatch.AssignmentSet(assignment_file)
@@ -4951,36 +4986,23 @@ def get_dada2_output(wc):
         print(f'[WARNING]: [{wc_str}] {invalid_count} samples with invalid assignments, '
               f'delete the assignment file and re-run the workflow.')
 
-    specs = sorted(i.target for i in set(target_stats))
-    if specs:
-        print(f'{len(specs)} dada2 job(s) for wildcards: {wc_str}:')
-        for i in specs:
+    targets = sorted(i.target for i in set(target_stats))
+    if targets:
+        print(f'{len(targets)} dada2 job(s) for wildcards: {wc_str}:')
+        for i in targets:
             print(' ', i)
     else:
         print(f'[WARNING] no dada2 jobs for wildcards {wc_str} ???')
-    files = {}
-    for i in specs:
-        files[i] = []
-        for j in rules.amplicon_dada2_target.output:
-            files[i].append(j.format(dataset=wc.dataset, target_spec=i))
-        files[i].append(rules.amplicon_tabulate_read_counts.output.read_counts.format(dataset=wc.dataset, target_spec=i))
-        for j in rules.amplicon_asv_check.output:
-            files[i].append(j.format(dataset=wc.dataset, target_spec=i))
-        for j in rules.amplicon_dada2_taxonomy_polish.output:
-            files[i].append(j.format(dataset=wc.dataset, target_spec=i))
-        if i.startswith('COI_mito.'):
-            for j in rules.amplicon_coi_asv_check.output:
-                files[i].append(j.format(dataset=wc.dataset, target_spec=i))
-        if i.startswith('16S_rRNA_bac.'):
-            for organelle in config.get('amplicon_organelle_taxonomy') or {}:
-                for j in rules.amplicon_dada2_organelle_taxonomy_polish.output:
-                    files[i].append(j.format(dataset=wc.dataset, target_spec=i, organelle=organelle))
-    return files
+
+    return {
+        spec: rules.amplicon_target.output[0].format(**wc, target_spec=spec) for spec in targets
+    }
+
 
 rule amplicon_pipeline_dataset:
     """ The top rule for the amplicon pipeline """
     input:
-        unpack(get_dada2_output),
+        unpack(get_all_targets_flag_files),
         assignments = rules.amplicon_dispatch.output.assignments,
     output: "data/projects/{dataset}/amplicon_pipeline_done"
     resources: mem_mb=100, time_min=2
