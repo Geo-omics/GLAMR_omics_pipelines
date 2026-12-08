@@ -283,8 +283,19 @@ def get_mode(alignments):
             ),
         }
 
-    items['hmmfrom_avg'] = median(hmmfroms)
-    items['hmmto_avg'] = median(hmmtos)
+    # medians: ensure these are int, properly rounded (if needed)
+    hmmfrom_avg0 = median(hmmfroms)
+    hmmfrom_avg = int(hmmfrom_avg0)
+    if hmmfrom_avg != hmmfrom_avg0:
+        # median from odd elements and .5, rounding halfup so can't use round()
+        # e.g. int(10.5) != 10.5  (but int(10.0) == 10.0 !!)
+        hmmfrom_avg += 1
+    items['hmmfrom_avg'] = hmmfrom_avg
+    hmmto_avg0 = median(hmmtos)
+    hmmto_avg = int(hmmto_avg0)
+    if hmmto_avg != hmmto_avg0:
+        hmmto_avg += 1
+    items['hmmto_avg'] = hmmto_avg
 
     for i in ['hmmfrom_avg', 'hmmto_avg']:
         # Results of median() may be floats or ints even for same number, let's
