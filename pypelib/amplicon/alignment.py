@@ -88,7 +88,14 @@ class HMMRAlignment:
                 if line.startswith('#'):
                     # two header lines and some trailing comments
                     continue
+
+                if not line.endswith('\n'):
+                    raise RuntimeError(
+                        f'File {path} is incomplete (final line {lnum} misses newline)'
+                    )
+
                 row = line.strip().split()
+
                 try:
                     model_name = row[0]
                 except IndexError as e:
