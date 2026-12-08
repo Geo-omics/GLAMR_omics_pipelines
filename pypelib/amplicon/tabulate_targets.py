@@ -77,6 +77,8 @@ def main(infiles, output=None, split_config=None, dataset=None, project_dir=None
 
     # 3. Add secondary (split) targets (if any)
     for samp_id, info in data.copy():
+        if info.get('errors'):
+            continue
         if secondary := get_secondary_target_info(info, split_config):
             data.append((samp_id, secondary))
 
