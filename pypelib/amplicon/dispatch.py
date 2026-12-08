@@ -93,7 +93,13 @@ def make(
     out_assignments=None,
     out_dada2_input=None,
 ):
-    data = load_target_table(target_tab)
+    try:
+        data = load_target_table(target_tab)
+    except Exception as e:
+        raise RuntimeError(
+            f'failed loading file "{target_tab}": {e.__class__.__name__}: {e}'
+        ) from e
+
     if not data:
         raise UsageError(f'No data in input file: {target_tab}')
 
