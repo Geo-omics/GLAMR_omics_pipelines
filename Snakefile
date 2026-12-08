@@ -4227,7 +4227,7 @@ rule amplicon_hmm_summarize_r:
 rule amplicon_hmm_summarize:
     input: rules.amplicon_hmm.output.hmm_tbl
     output: "data/omics/amplicons/{sample}/detect_region/{direc}_summary.json"
-    resources: mem_mb=100, time_min=1
+    resources: mem_mb=100, time_min=3
     benchmark: "benchmarks/amplicon_hmm_summarize/{sample}_{direc}.txt"
     log: "logs/amplicon_hmm_summarize/{sample}_{direc}.log"
     run: pypelib.amplicon.hmm_summarize.main(input[0], output[0], log=log)
