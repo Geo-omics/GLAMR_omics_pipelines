@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+""" Organize log files in the logs/slurm directory """
+import argparse
+from datetime import datetime, timedelta
+from itertools import islice
+from pathlib import Path
+from shutil import move
+
+
+DEFAULT_MIN_AGE = 30
+UNDERSCORE_WILDCARDS = ['sample_type']
+""" snakemake wildcards that contain underscores """
+
+
+argp = argparse.ArgumentParser(description=__doc__)
+argp.add_argument(
+    'logdir',
+    help='The GLAMR/logs/slurm directory where slurm-ran job\'s log files are saved',
+)
+argp.add_argument(
+    '--dry-run', '-n',
+    action='store_true',
+    help='Do not actually move any files, just pretend',
+)
+argp.add_argument(
+    '--verbose', '-v',
+    action='store_true',
+    help='Print every file that gets moved and their destination',
+)
+argp.add_argument(
+    '--minimum-days',
+    type=int,
+    default=DEFAULT_MIN_AGE,
+    help=f'Minimum age of a log file, in days, for a file to be moved into it\'s '
+         f'sub-directory.  The default is {DEFAULT_MIN_AGE} days.',
+)
+argp.add_argument(
+    '--limit',
+    type=int,
+    default=None,
+    help='limit to this many files, use for testing',
+)
+args = argp.parse_args()
+
+
+if args.limit and args.limit < 0:
+    argp.error('the --limit parameter must be a non-negative integer')
+
+logdir = Path(args.logdir)
+if not logdir.is_dir():
+    argp.error('no such directory: {logdir}')
+
+days = args.minimum_days
+if days < 0:
+    argp.error('minimum age must not be negative')
+
+try:
+    mtime_cutoff = datetime.now().astimezone() - timedelta(days)
+except OverflowError as e:
+    argp.error(f'Minimum days is too large: {e}')
+else:
+    mtime_cutoff = mtime_cutoff.timestamp()
+
+
+def ensure_dir(path):
+    """ ensure that given path exists as a directory """
+    if not path.is_dir():
+        print(f'  [mkdir] {path} ', end='', flush=True)
+        if args.dry_run:
+            print('[dryrun]')
+        else:
+            path.mkdir(parents=True)
+            print('[OK]')
+
+
+def handle_log_file(src):
+    """
+    Handle a single file
+
+    Returns True to indicate success, returns None to indicate that the file
+    was not moved for some expected non-error reason.
+    """
+    if src.suffix == '.log':
+        # new-style log file names
+        try:
+            jobid, rule, *wc, suf = src.name.split('.')
+        except ValueError:
+            print(f'[WARNING] unrecognized filename (.-split failed): {src.name}')
+            return None
+
+        try:
+            jobid = int(jobid)
+        except ValueError as e:
+            print(f'[WARNING] unrecognized filename ({e}): {src.name}')
+            return None
+
+        orgdir = logdir / 'archive' / str(jobid // 10_000)
+    else:
+        # old-style filenames
+        part1, _, _ = src.name.partition('=')  # remove wildcards except 1st key
+        for i in UNDERSCORE_WILDCARDS:
+            # if first wc has underscore we can't use rpartition to remove it from rule
+            if part1.endswith(i):
+                rule = part1.removesuffix(i)
+                break
+        else:
+            rule, _, first_wildcard = part1.rpartition('_')
+        orgdir = None
+
+    dest = logdir / 'archive' / rule / src.name
+
+    ensure_dir(dest.parent)
+
+    if args.verbose:
+        print(f'  [mv] {src.name} -> {dest.relative_to(logdir).parent}',
+              end=' ', flush=True)
+    if args.dry_run:
+        if args.verbose:
+            print('[dryrun]')
+    else:
+        move(src, dest)
+        if args.verbose:
+            print('[OK]')
+
+    if orgdir:
+        dest2 = orgdir / src.name
+        ensure_dir(dest2.parent)
+        if args.verbose:
+            print(f'  [hardlink] {dest2}', end=' ', flush=True)
+        if args.dry_run:
+            if args.verbose:
+                print('[dryrun]')
+        else:
+            dest2.hardlink_to(dest)
+            if args.verbose:
+                print('[OK]')
+
+    return True
+
+
+# Main routine:
+logs = (
+    i for i in islice(logdir.iterdir(), args.limit)
+    if i.is_file()
+)
+
+success = 0
+too_new = 0
+other = 0
+for path in logs:
+    if mtime_cutoff < path.stat().st_mtime:
+        # file is too new, leave as-is
+        too_new += 1
+        continue
+
+    try:
+        ret = handle_log_file(path)
+    except Exception:
+        print('[ABORT] {success=} {too_new=} {other=}')
+        raise
+
+    match ret:
+        case True: success += 1
+        case None: other += 1
+        case _: raise ValueError('invalid return value')
+
+print(f'{success} log files organized')
+print(f'{too_new} recent files skipped')
+print(f'{other} other files skipped')
