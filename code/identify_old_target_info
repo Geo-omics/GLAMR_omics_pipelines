@@ -37,18 +37,24 @@ def warn(*msg):
 with open(path) as ifile:
     data = json.load(ifile)
 
+# A check the errors
 errors = data.get('errors')
-if errors is None:
-    success('no errors')
+if errors is not None:
+    if not isinstance(errors, list):
+        warn(f'errors not a list but {type(errors)=}')
 
-if not isinstance(errors, list):
-    warn(f'not a list {type(errors)=}')
+    bad_types = set()
+    for i in errors:
+        if not isinstance(i, str):
+            bad_types.add(type(i))
+    if bad_types:
+        warn(f'bad errors list element type(s): {bad_types=}')
 
-bad_types = set()
-for i in errors:
-    if not isinstance(i, str):
-        bad_types.add(type(i))
-if bad_types:
-    warn(f'[NOTICE] bad list element type(s): {bad_types=}')
+# B check for floats
+num_keys = ['fwd_hmmfrom', 'fwd_hmmto', 'rev_hmmfrom', 'rev_hmmto']
+for key in num_keys:
+    value = data.get(key, None)
+    if value is not None and not isinstance(value, int):
+        warn(f'not an integer: {key}: {value=}')
 
 success()
