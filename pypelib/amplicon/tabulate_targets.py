@@ -182,9 +182,12 @@ def collect_target_data(infiles):
                             errs.add(int(m['errnum']))
                         else:
                             errs.add(None)  # indicate other/unknown error
-                except Exception:
-                    print(f'BORK (EE) {type(errors)=} {errors=} {i=}')
-                    raise
+                except Exception as e:
+                    raise RuntimeError(
+                        # TODO: fix these
+                        f'(EE) bug in processing the error lists: {type(errors)=} '
+                        f'{errors=} {i=} original: {type(e).__name__}: {e}'
+                    ) from e
             else:
                 errs.add(None)
             inorder = sorted(i for i in errs if i)
