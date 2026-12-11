@@ -117,6 +117,9 @@ def find_5p_primer(primer, fastq, test_profile, log, conda_env):
             shutil.copyfile(info_file.name, dst)
             print(f'[OK] Saving {dst}', file=log)
 
+    if not data:
+        print('[WARNING] cutadapt: no primers found? {primer=} {fastq=}')
+
     match test_profile:
         case Prof.STRICT:
             primer_len_min = min(len(i.sequence) for i in primer)
@@ -131,8 +134,9 @@ def find_5p_primer(primer, fastq, test_profile, log, conda_env):
             # keep all
             pass
         case Prof.CONSISTENT:
-            (aa, bb), _ = Counter((a, b) for _, a, b in data).most_common()[0]
-            print(f'Most common case: {aa=} {bb=}', file=log)
+            if data:
+                (aa, bb), _ = Counter((a, b) for _, a, b in data).most_common()[0]
+                print(f'Most common case: {aa=} {bb=}', file=log)
             for idx, a, b in data:
                 if a == aa and b == bb:
                     # keep the most common case
