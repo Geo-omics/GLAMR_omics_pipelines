@@ -141,7 +141,7 @@ def load_target_table(input_file):
             row = dict(zip(header, line.split('\t')))
 
             # Convert row data in certain boolean columns
-            for i in ['swapped', 'fwd_clean', 'rev_clean']:
+            for i in ['swapped', 'fwd_clean', 'rev_clean', 'model_rc']:
                 if i in row:
                     match row[i]:
                         case 'True': row[i] = True
@@ -325,10 +325,16 @@ class Assignment(metaclass=UniqueAndSpecial):
         self.fwd_clean = fwd_clean
         self.rev_clean = rev_clean
 
+        if not isinstance(swapped, bool):
+            raise TypeError(f'swapped must be boolean: {swapped=}')
         if swapped and self.layout is self.LAYOUT.single:
             raise ValueError('can not be swapped w/single layout')
+        if not isinstance(rc_mode, bool):
+            raise TypeError(f'rc_mode must be boolean: {rc_mode=}')
         if rc_mode and self.layout is self.LAYOUT.paired:
             raise ValueError('can not be in rc_mode w/paired layout')
+        if not isinstance(concat, bool):
+            raise TypeError(f'concat must be boolean: {concat=}')
         if concat and self.layout is self.LAYOUT.single:
             raise ValueError('can not have concat mode w/single layout')
         self.swapped = swapped
