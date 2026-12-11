@@ -514,7 +514,6 @@ class AssignmentSet(Mapping):
             self._groups[assignment] = set()
 
         if sample_id in self._groups[assignment]:
-            breakpoint()
             raise ValueError('duplicate')
 
         self._groups[assignment].add(sample_id)
