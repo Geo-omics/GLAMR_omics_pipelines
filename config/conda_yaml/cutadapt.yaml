@@ -5,4 +5,5 @@ channels:
   - bioconda
   - defaults
 dependencies:
+  - biopython=1.86
   - cutadapt~=4.7
