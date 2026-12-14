@@ -7,12 +7,14 @@ from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
 import filecmp
-from os import environ
+from os import environ, PathLike
 from pathlib import Path
 import re
 import shutil
 from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
+import sys
+from textwrap import dedent, wrap
 
 from ..utils import UsageError
 from . import get_models
@@ -113,14 +115,13 @@ def make(
     data = sorted(data, key=by_samp_id_key)
 
     if (out_assignments := Path(out_assignments)).is_file():
-        # honor existing SKIP overrides
-        overrides = AssignmentSet(out_assignments).get_manual_overrides()
-        for row in data:
-            row['override'] = overrides.get((row['sample'], row['assignment']), '')
+        existing_assignments = AssignmentSet(out_assignments)
+    else:
+        existing_assignments = None
 
-    groups = dispatch(data)
-    write_assignments(data, groups, out_assignments)
-    write_dada2_input(get_dada2_input(data), out_dada2_input)
+    assignments = dispatch(data, existing_assignments)
+    assignments.to_file(out_assignments)
+    write_dada2_input(get_dada2_input(data, assignments), out_dada2_input)
 
 
 def load_target_table(input_file):
@@ -439,12 +440,14 @@ class Assignment(metaclass=UniqueAndSpecial):
 
 
 class AssignmentSet(Mapping):
-    def __init__(self, path):
-        """ create an instance from a target assignment file """
-        self._manual_overrides = {}
-        self._groups = {}
-        self._sample_ids = set()
+    @classmethod
+    def read_assignment_file(cls, path):
+        """
+        Read and parse an assignment file.
 
+        Returns list of tuples (sample_id, assignment, original_assignment)
+        """
+        data = []
         with open(path) as ifile:
             for lnum, line in enumerate(ifile, start=1):
                 # The parsing below tolerates a bit, since the file may be manually
@@ -458,7 +461,7 @@ class AssignmentSet(Mapping):
                 # Delimiter is any blank space
                 sample_id, spec, *override = line.split(maxsplit=3)
 
-                if sample_id == 'sample' and spec == 'assignment' and not self:
+                if sample_id == 'sample' and spec == 'assignment' and not data:
                     # header line
                     continue
 
@@ -488,35 +491,54 @@ class AssignmentSet(Mapping):
                     else:
                         manual_override = False
 
-                self._sample_ids.add(sample_id)
-
+                orig = None
                 if manual_override:
                     try:
                         orig = Assignment(orig_spec)
                     except InvalidAssignment:
-                        orig = None
-                    self._manual_overrides[(sample_id, orig)] = assignment
+                        pass
 
-                    if assignment is Assignment.SKIP:
-                        if sample_id in self.get_skips(inclusive=True):
-                            # both assignments of a read split case got
-                            # overridden as SKIP, an odd corner case, do not
-                            # add this one as it will raise a duplicate error
-                            continue
+                data.append((sample_id, assignment, orig))
+        return data
 
-                try:
-                    self._add(sample_id, assignment)
-                except ValueError as e:
-                    raise RuntimeError(f'in {path} line {lnum}: {e}') from e
+    def __init__(self, arg):
+        """
+        Set up instance
 
-    def _add(self, sample_id, assignment):
-        if assignment not in self._groups:
-            self._groups[assignment] = set()
+        arg:
+            This can be the path of an assignment file or a list of tuples of
+            (sample_id, assignment, original | None)
+        """
+        self._overrides = {}
+        self._groups = {}
+        self._sample_ids = set()
+        self.auto_override = None
 
-        if sample_id in self._groups[assignment]:
-            raise ValueError('duplicate')
+        if isinstance(arg, (str, PathLike)):
+            data = self.read_assignment_file(arg)
+        else:
+            data = arg  # assume a properly formed list
 
-        self._groups[assignment].add(sample_id)
+        for sample_id, assignment, orig in data:
+            self._sample_ids.add(sample_id)
+
+            if orig is not None:
+                self.add_manual_override(sample_id, orig, assignment)
+
+                if assignment is Assignment.SKIP:
+                    if sample_id in self.get_skips(inclusive=True):
+                        # both assignments of a read split case got
+                        # overridden as SKIP, an odd corner case, do not
+                        # add this one as it will raise a duplicate error
+                        continue
+
+            if assignment not in self._groups:
+                self._groups[assignment] = set()
+
+            if sample_id in self._groups[assignment]:
+                raise ValueError('duplicate: {sample_id} -> {assignment}')
+
+            self._groups[assignment].add(sample_id)
 
     def __len__(self):
         return len(self._sample_ids)
@@ -550,6 +572,25 @@ class AssignmentSet(Mapping):
             case 1: return values[0]
             case _: raise KeyError(f'multiple values for {key}')
 
+    def add_manual_override(self, sample_id, original, override):
+        """ add a manual override """
+        if override in (Assignment.UNKNOWN, Assignment.INVALID):
+            raise ValueError(f'overriding with {override} is not valid')
+
+        if sample_id not in self._overrides:
+            self._overrides[sample_id] = []
+
+        for a, b in self._overrides[sample_id]:
+            if a == original and b == override:
+                raise ValueError(f'duplicate: {sample_id}: {original} -> {override}')
+            if b == override and override is not Assignment.SKIP:
+                raise ValueError(
+                    f'override to same assignment (only SKIPs allowed here) '
+                    f'{sample_id}: {original} -> {override} (but also {a=})'
+                )
+
+        self._overrides[sample_id].append((original, override))
+
     def get_list(self, sample_id):
         """ get all assignments and always return as a list """
         return [
@@ -580,8 +621,29 @@ class AssignmentSet(Mapping):
             if all(j.special for j in self.get_list(i))
         ]
 
-    def get_manual_overrides(self):
-        return self._manual_overrides
+    def get_overridden(self, sample_id, assignment):
+        """
+        Get the original of a manual override.
+
+        Returns None if the assignment is not a manual override.
+        """
+        for orig, override in self._overrides.get(sample_id, []):
+            if override is assignment:
+                # TODO: what if there are mutiple?
+                return orig
+        return None
+
+    def get_manual_override(self, sample_id, original):
+        """
+        Get the override assignment for given sample ID and original assignment.
+
+        Returns None if there is no matching override.
+        """
+        for orig, override in self._overrides.get(sample_id, []):
+            if orig is original:
+                # TODO: what if there are multiple?
+                return override
+        return None
 
     def has_unknowns(self):
         return Assignment.UNKNOWN in self._groups
@@ -593,10 +655,11 @@ class AssignmentSet(Mapping):
             spec: A str, indicating a dada2 run, so hmm and coordinates,
             without the primer/mode part.
         """
+        sample_ids = []
         for assignment, group in self._groups.items():
             if not assignment.special and assignment.target == target_spec:
-                return list(group)
-        return []
+                sample_ids.extend(group)
+        return sample_ids
 
     def get_stats(self):
         """ Get assignments statistics """
@@ -605,132 +668,278 @@ class AssignmentSet(Mapping):
             counts[assignment] = len(group)
         return counts
 
+    @staticmethod
+    def group_count_add(group_counts, assignment, count):
+        """
+        Helper to add count to assignment group
 
-def dispatch(data):
-    """ Partition the samples and apply auto overrides """
-    print('Dispatching...')
-    groups = {}
-    for row in data:
-        assignment = row['override'] or row['assignment']
+        group_counts:
+            The group counts dict structure.  This will be modified in-place.
+        asssignment:
+            an instance of Assignment
+        count [int]:
+            How may to add.  If negative, the count will be reduced instead.
+
+        Returns None.
+        """
         if assignment.special:
-            target = str(assignment)  # e.g. "UNKNOWN"
-            mode = None
+            target = str(assignment)
         else:
-            target, _, mode = str(assignment).partition(':')
-        if target not in groups:
-            groups[target] = {'count': 0, 'modes': set()}
-        groups[target]['count'] += 1
-        groups[target]['modes'].add(mode)
+            target = assignment.target
 
-    groups = dict(sorted(groups.items(), key=lambda x: x[1]['count']))
+        if target not in group_counts:
+            group_counts[target] = {'count': 0, 'modes': Counter()}
 
-    for target, grp_info in groups.items():
-        count = grp_info['count']
-        modes = grp_info['modes']
-        if len(modes) == 1:
-            mode = modes.pop()
-            if mode is None:
-                # UNKNOWN
-                mode_info = ''
-            else:
-                mode_info = ':' + mode
-        else:
-            mode_info = ' +++ '.join(sorted(modes))
-        print(f'  {count:>4} samples assigned to {target}{mode_info}')
+        group_counts[target]['count'] += count
+        if not assignment.special:
+            group_counts[target]['modes'][assignment] += count
 
-    if len(groups) == 2:
+        if group_counts[target]['count'] == 0:
+            del group_counts[target]
+
+    def get_group_counts(self, with_overrides=True):
+        """
+        Helper to count assignments and sort them into dada2 job groups
+
+        Counts the different targets and then the different modes within each
+        target if applicable.
+
+        with_overrides [bool]:
+            If True, then return counts with overrides applied.
+        """
+        group_counts = {}
+        for assignment, samples in self._groups.items():
+            self.group_count_add(group_counts, assignment, len(samples))
+
+        if not with_overrides:
+            for sample_overrides in self._overrides.values():
+                for original, override in sample_overrides:
+                    # remove override count
+                    self.group_count_add(group_counts, override, -1)
+                    # restore original count
+                    self.group_count_add(group_counts, original, 1)
+
+        return dict(sorted(group_counts.items(), key=lambda x: -x[1]['count']))
+
+    def do_auto_overrides(self):
+        """
+        Assess auto-override
+
+        This should be called before writing assignments to file.
+        """
+        groups = self.get_group_counts()
+        if len(groups) != 2:
+            return
+
         (top_target, top_grp_info), (minor_target, minor_grp_info) = groups.items()
         top_count = top_grp_info['count']
         top_modes = top_grp_info['modes']
         minor_count = minor_grp_info['count']
-        if minor_target is Assignment.UNKNOWN and len(top_modes) == 1:
-            top_spec = top_target + ':' + top_modes.pop()
-            del top_modes
-            # Have a single distinct assignment plus some UNKNOWNs
-            if (top_count / len(data)) >= SINGLE_MODE_THRESHOLT:
-                print(
-                    f'Single-target-mode detected, overriding {minor_count} '
-                    f'stray (unknown) target assignments to {top_spec}'
-                )
-                top_assignment = Assignment(top_spec)
-                for row in data:
-                    if row['assignment'] is Assignment.UNKNOWN and not row['override']:
-                        row['override'] = top_assignment
-                        row['is_auto_override'] = True
-    return groups
 
+        if minor_target != str(Assignment.UNKNOWN):
+            return
 
-def write_assignments(data, groups, output_file):
-    """ Write the target assignment file """
-    data = sorted(
-        data,
-        # sort UNKNOWN first
-        key=lambda x: '' if x['assignment'] is Assignment.UNKNOWN else 'zzz'
-    )
+        if len(top_modes) != 1:
+            return
 
-    output_file = Path(output_file)
-    print(f'Writing {output_file} ... ', end='', flush=True)
-    with NamedTemporaryFile(mode='w+') as tmpfile:
-        tmpfile.write(
-            '# *** This file assigns each sample to an amplicon target ***\n'
-            '# How to manually override: write a target spec, with or without\n'
-            '# primers (which, if specified, are scheduled to be removed) into the\n'
-            '# third column.\n'
-            '# The format is: HMM_NAME.START-END:FWD_PRIMER_NAME<->REV_PRIMER_NAME\n'
-            '# The primer spec, starting w/colon is optional.  Each primer may be\n'
-            '# a single primer name or a comma-separated list of such primer names.\n'
-            '# You may add additional comment lines as needed.  After editing this\n'
-            '# file, you must delete the dada2_input file and any dada2 output for\n'
-            '# dada2 runs that would be affected by your changes and then re-run\n'
-            '# the workflow.\n'
-        )
-        example_lines = []
-        for assignment, grp_info in groups.items():
-            if assignment is Assignment.UNKNOWN:
+        # Have a single distinct assignment plus some UNKNOWNs
+        top_assignment = list(top_modes)[0]
+        if top_assignment.special:
+            return
+
+        total = sum(i['count'] for i in groups.values())
+        if (top_count / total) < SINGLE_MODE_THRESHOLT:
+            return
+
+        print(f'Single-target-mode detected, overriding {minor_count} stray (unknown) '
+              f'target assignments to {top_assignment}')
+
+        self.auto_override = top_assignment
+
+    @classmethod
+    def sort_output_rows(cls, rows):
+        """
+        Some clever sorting for output rows
+
+        We assume that usually runs of numbered samples have the same target.
+        Accordingly, rows are grouped by target.  And within a target group
+        samples are ordered by number.  Specials are sorted within the group
+        its samples is numbered by.
+        """
+        num2targets = {}
+        for sample_id, assignment, _ in rows:
+            if assignment.special:
                 continue
-            count = grp_info['count']
-            example_lines.append(f'# {count:>4}  x  {assignment}\n')
-        if example_lines:
-            tmpfile.write('# Detected targets:\n')
-            tmpfile.writelines(example_lines)
+            try:
+                num = int(sample_id.removeprefix('samp_'))
+            except ValueError:
+                continue
+            num2targets[num] = assignment.target
 
-        header = ('sample', 'assignment', 'override')
-        tmpfile.write('\t'.join(header))
-        tmpfile.write('\n')
+        def sortkey(row):
+            """
+            returns a (str, int, str) triple (target, num, sample_id)
+            """
+            sample_id, assignment, _ = row
+            try:
+                num = int(sample_id.removeprefix('samp_'))
+            except ValueError:
+                if assignment.special:
+                    return (str(assignment), sys.maxsize, sample_id)
+                else:
+                    return (assignment.target, sys.maxsize, sample_id)
 
-        for row in data:
-            outrow = []
-            for col in header:
-                value = str(row[col])
-                if col == 'override' and row['is_auto_override']:
-                    value = AUTO_OVERRIDE_PREFIX + value
-                outrow.append(value)
-            tmpfile.write('\t'.join(outrow))
-            tmpfile.write('\n')
+            if not assignment.special:
+                return (assignment.target, num, sample_id)
 
-        tmpfile.seek(0)
-        if output_file.exists():
-            if filecmp.cmp(output_file, tmpfile.name, shallow=False):
-                print('already is up-to-date [OK]')
-                return
+            nearest = None
+            for other, target in num2targets.items():
+                diff = abs(other - num)
+                if nearest is None or diff < nearest[0]:
+                    nearest = (diff, target)
+
+            if nearest is None:
+                return (str(assignment), sys.maxsize, sample_id)
             else:
-                # make backup copy
-                mtime = (
-                    datetime
-                    .fromtimestamp(output_file.stat().st_mtime)
-                    .isoformat()
-                )
-                backup = output_file.with_name(output_file.name + '.' + mtime)
-                print(f'making backup: {backup} ... ', end='', flush=True)
-                output_file.rename(backup)
-        with open(output_file, 'w') as ofile:
+                return (nearest[1], num, sample_id)
+
+        return sorted(rows, key=sortkey)
+
+    def to_file(self, path):
+        """ Write the target assignment file """
+        rows = []
+        for sample_id in self._sample_ids:
+            for assignment in self.get_list(sample_id):
+                original = self.get_overridden(sample_id, assignment)
+                if original is None:
+                    if assignment is Assignment.UNKNOWN and self.auto_override:
+                        # auto-override of unknown
+                        row = (
+                            sample_id,
+                            assignment,
+                            AUTO_OVERRIDE_PREFIX + str(self.auto_override),
+                        )
+                    else:
+                        # regular assignment, no override
+                        row = (sample_id, assignment, '')
+                else:
+                    # manual override
+                    row = (sample_id, original, assignment)
+
+                rows.append(row)
+
+        # sort mostly by assignment target
+        rows = self.sort_output_rows(rows)
+
+        headline = '*** This file assigns each sample to an amplicon target ***'
+        preamble = """
+            How to manually override: write a correctly formatted target spec
+            into the third column.  The format is
+            HMM_NAME.START-END:FWD_PRIMERS<MODE>REV_PRIMERS.  Each primer may
+            be a single primer name or a comma-separated list of such primer
+            names.  If the primers are already removed from the data they must
+            be put into brackets.  The MODE is three-characters long, where ===
+            indicates paired-end data and --- indicates single-ended data.  It
+            may contain some special-purpose modifiers.  You may add additional
+            comment lines as needed.  After editing this file, you must delete
+            the dada2_input file and any dada2 output for dada2 runs that would
+            be affected by your changes and then re-run the workflow.
+        """
+
+        path = Path(path)
+        print(f'Writing {path} ... ', end='', flush=True)
+        with NamedTemporaryFile(mode='w+') as tmpfile:
+            preamble = '\n# '.join(wrap(dedent(preamble), width=70))
+            tmpfile.write(f'#  {headline}\n#{preamble}\n#\n')
+            tmpfile.write('# Detected targets (before overrides):\n')
+            for target, grp_info in self.get_group_counts(with_overrides=False).items():
+                count = grp_info['count']
+                modes = grp_info['modes']
+                tmpfile.write(f'# {count:>4}  x  ')
+                match len(modes):
+                    case 0: tmpfile.write(f'{target}\n')  # special assignment
+                    case 1: tmpfile.write(f'{list(modes)[0]}\n')  # print full spec
+                    case _:
+                        tmpfile.write(f'{target}\n')
+                        for assignment, count in modes.most_common():
+                            tmpfile.write(f'#         +{assignment} ({count})\n')
+
+            header = ('sample', 'assignment', 'override')
+            tmpfile.write('\t'.join(header))
+            tmpfile.write('\n')
+            for row in rows:
+                tmpfile.write('\t'.join(str(i) for i in row))
+                tmpfile.write('\n')
+
             tmpfile.seek(0)
-            shutil.copyfileobj(tmpfile, ofile)
+            if path.exists():
+                if filecmp.cmp(path, tmpfile.name, shallow=False):
+                    print('already is up-to-date [OK]')
+                    return
+                else:
+                    # make backup copy
+                    mtime = (
+                        datetime
+                        .fromtimestamp(path.stat().st_mtime)
+                        .isoformat()
+                    )
+                    backup = path.with_name(path.name + '.' + mtime)
+                    print(f'making backup: {backup} ... ', end='', flush=True)
+                    path.rename(backup)
 
-    print('[Done]')
+            with open(path, 'w') as ofile:
+                tmpfile.seek(0)
+                shutil.copyfileobj(tmpfile, ofile)
+
+        print('[Done]')
 
 
-def get_dada2_input(data):
+def dispatch(data, existing_assignments):
+    """
+    Partition the samples and apply auto overrides
+
+    data [list of dicts]:
+        Data from target_info file with assignments, one dict per row.
+
+    existing_assignments:
+        Instance of AssignmentSet from an existing assignments file or None.
+    """
+    print('Dispatching...')
+    args = []
+    for row in data:
+        if existing_assignments is None:
+            override = None
+        else:
+            override = existing_assignments.get_manual_override(
+                row['sample'],
+                row['assignment'],
+            )
+        if override:
+            args.append((row['sample'], override, row['assignment']))
+        else:
+            args.append((row['sample'], row['assignment'], None))
+
+    assignments = AssignmentSet(args)
+
+    groups = assignments.get_group_counts()
+
+    for target, grp_info in groups.items():
+        count = grp_info['count']
+        print(f'  {count:>4} samples assigned to ', end='')
+        modes = grp_info['modes']
+        match len(modes):
+            case 0: print(target)
+            case 1: print(list(modes)[0])  # print full assignment
+            case _:
+                print(target)
+                for assignment, count in modes.most_common():
+                    print(f'                     {count} x {assignment}')
+
+    assignments.do_auto_overrides()
+    return assignments
+
+
+def get_dada2_input(data, assignments):
     """ Compile the dada input from the data """
     # For testing, set env variable to pass the raw reads to dada2
     skip_cleaning = bool(environ.get('NO_PRIMER_REMOVAL'))
@@ -745,8 +954,13 @@ def get_dada2_input(data):
     prefix = 'raw' if skip_cleaning else 'clean'
     all_info = []
     for row in data:
-        assignment = row['override'] or row['assignment']
-        if assignment.special:
+        assignment = assignments.get((row['sample'], row.get('model_name')))
+        if assignment is None:
+            if Assignment.UNKNOWN in assignments.get_list(row['sample']):
+                assignment = assignments.auto_override
+
+        if assignment is None:
+            # SKIPs or UNKNOWNs are not passed on to dada2
             continue
 
         base = Path('amplicons', row['sample'])

@@ -6059,21 +6059,24 @@ def get_all_targets_flag_files(wc):
     assignments = pypelib.amplicon.dispatch.AssignmentSet(assignment_file)
 
     wc_str = ' '.join(f'{k}={v}' for k, v in wc.items())
-    target_stats = assignments.get_stats()
+    target_stats = {
+        target: info['count']
+        for target, info in assignments.get_group_counts().items()
+    }
     print(f'[INFO] target assignments {target_stats}')
-    if bad_count := target_stats.pop(pypelib.amplicon.dispatch.Assignment.UNKNOWN, 0):
+    if bad_count := target_stats.pop(str(pypelib.amplicon.dispatch.Assignment.UNKNOWN), 0):
         print(
             f'[WARNING] ({wc_str}) There are {bad_count} samples that do not '
             f'have an amplicon target assigned.  Manual curation required for '
             f'{assignment_file}'
         )
-    if skip_count := target_stats.pop(pypelib.amplicon.dispatch.Assignment.SKIP, 0):
+    if skip_count := target_stats.pop(str(pypelib.amplicon.dispatch.Assignment.SKIP), 0):
         print(f'[info]: [{wc_str}] {skip_count} samples got excluded from analysis')
-    if invalid_count := target_stats.pop(pypelib.amplicon.dispatch.Assignment.INVALID, 0):
+    if invalid_count := target_stats.pop(str(pypelib.amplicon.dispatch.Assignment.INVALID), 0):
         print(f'[WARNING]: [{wc_str}] {invalid_count} samples with invalid assignments, '
               f'delete the assignment file and re-run the workflow.')
 
-    targets = sorted(i.target for i in set(target_stats))
+    targets = sorted(target_stats.keys())
     if targets:
         print(f'{len(targets)} dada2 job(s) for wildcards: {wc_str}:')
         for i in targets:
@@ -6105,7 +6108,7 @@ rule amplicon_pipeline_dataset:
 
         with open(output[0] + out_suffix, 'w') as ofile:
             ofile.write('** Target Accounting **\nassigned:\n')
-            for k, v in Counter(i for _, i in assignments.list()).items():
+            for k, v in Counter(i.target for _, i in assignments.list()).items():
                 ofile.write(f'  {k}: {v}\n')
             ofile.write('dada2 out:\n')
             if target_specs := [i for i in input.keys() if i != 'assignments']:
