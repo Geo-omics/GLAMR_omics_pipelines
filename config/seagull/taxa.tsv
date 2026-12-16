@@ -1,0 +1,17 @@
+tax_name	rank	seagull_parameter
+Bacillariophyceae	class	diatom_abundance
+Microcystis	genus	microcystis_abundance
+Anabaena	genus	anabaena_abundance
+Lyngbya	genus	lyngbya_abundance
+Dolichospermum	genus	dolichospermum_abundance
+Didymosphenia	genus	didymosphenia_abundance
+Cladophora	genus	cladophora_abundance
+Aphanizomenon	genus	aphanizomenon_abundance
+Pseudanabaena	genus	pseudanabaena_abundance
+Cyanobium	genus	cyanobium_abundance
+Planktothrix	genus	planktothrix_abundance
+Oscillatoria	genus	oscillatoria_abundance
+Dreissena	genus	dreissenid_mussels_abundance
+Cuspidothrix	genus	cuspidothrix_abundance
+Cylindrospermopsis	genus	cylindrospermopsis_abundance
+Raphidiopsis	genus	raphidiopsis_abundance

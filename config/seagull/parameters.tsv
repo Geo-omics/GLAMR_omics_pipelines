@@ -1,0 +1,32 @@
+glamr_column	seagull_parameter	glamr_unit	canonical_unit	multiplier	offset	notes
+temp	temp	°C	kelvin	1	273.15	
+depth	depth	m	meters	1	0	ranges like "0-5" are split into depth_min/depth_max
+size_frac_low	size_frac_low	µm	micrometers	1	0	
+size_frac_up	size_frac_up	µm	micrometers	1	0	
+conduc	conduc	µS/cm	siemens_per_meter	1e-4	0	not converted in the 2023-24 pushes; GLOS fixed those in their warehouse Jan 2025
+calcium	calcium	mg/L	micrograms_per_liter	1000	0	
+diss_oxygen	diss_oxygen	mg/L	kilograms_per_cubic_meter	0.001	0	
+potassium	potassium	mg/L	micrograms_per_liter	1000	0	
+magnesium	magnesium	mg/L	micrograms_per_liter	1000	0	
+ammonium	ammonium	mg/L	micrograms_per_liter	1000	0	
+secchi	secchi	m	meters	1	0	
+part_microcyst	part_microcyst	µg/L	micrograms_per_liter	1	0	
+diss_microcyst	diss_microcyst	µg/L	micrograms_per_liter	1	0	
+chlorophyll	chlorophyl	µg/L	kilograms_per_cubic_meter	1e-6	0	GLOS YAML key is spelled chlorophyl
+tot_phos	total_phos	µg/L	micrograms_per_liter	1	0	
+diss_phosp	diss_phos	µg/L	micrograms_per_liter	1	0	
+soluble_react_phosp	soluble_react_phos	µg/L	micrograms_per_liter	1	0	
+Nitrate_Nitrite	nitrate_nitrite	mg/L	micrograms_per_liter	1000	0	
+nitrate	nitrate	mg/L	micrograms_per_liter	1000	0	
+urea	urea	µg/L	micrograms_per_liter	1	0	
+part_org_carb	part_org_carb	mg/L	micrograms_per_liter	1000	0	
+part_org_nitro	part_org_nitro	mg/L	micrograms_per_liter	1000	0	GLOS YAML maps this to a misspelled standard name (particulat_organic_nitrogen)
+diss_org_carb	diss_org_carb	mg/L	micromoles_per_liter	83.333333333	0	mg C/L -> umol C/L (x 1000/12; same factor as earlier pushes)
+suspend_part_matter	suspend_part_matter	mg/L	milligrams_per_liter	1	0	
+suspend_vol_solid	suspend_vol_solid	mg/L	milligrams_per_liter	1	0	
+turbidity	turbidity	NTU	ntu	1	0	
+ice_cover	ice_cover	%	percent	1	0	
+chlorophyll_fluoresence	chlorophyl_fluoresence	rel AU	rfu	1	0	GLOS YAML key is spelled chlorophyl_fluoresence
+par	par	µmol/m2/s	moles_per_square_meter_second	1e-6	0	not converted in the 2023-24 pushes; GLOS fixed those in their warehouse Jan 2025
+qPCR_total	qPCR_total	copies/mL	copies_per_milliliter	1	0	
+qPCR_mcyE	qPCR_mcyE	copies/mL	copies_per_milliliter	1	0	
