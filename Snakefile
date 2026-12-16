@@ -3275,6 +3275,131 @@ rule VAMB:
             --cuda
         """
 
+# COMEBin-LLMopt: contrastive multi-view representation learning, a fork of COMEBin 1.1.0.
+# See config/conda_yaml/comebin.yaml for what the fork is and who to report problems to.
+#
+# Needs the binning BAMs, like rule VAMB and rule semibin2_features -- COMEBin computes coverage per
+# contig FRAGMENT, so (unlike TaxVAMB below) the MetaBAT-style CoverM table cannot substitute. Its
+# README is explicit: "a contig-level table (for example from CoverM) cannot be used". So
+# binning_bam_dir has to be pointed at a real directory for this rule to run.
+#
+# Default options except: -L 1000 (Anders), -d cuda (the upstream default, kept deliberately -- see
+# the pytorch-gpu note in the env), -t/-T/-D wired to GLAMR's threads, scratch, and CheckM2 database.
+rule comebin:
+    input:
+        contigs = rules.rename_contigs.output.contigs,
+        bam_dir = config["binning_bam_dir"]
+    output:
+        # Only the bins dir is declared: comebin_res.tsv is not written when comebin finds no usable
+        # marker seeds (it writes NO_BINS.txt and exits 0), which would be a MissingOutputException.
+        bins = directory("data/projects/{project}/{sample_type}/{sample}/bins/comebin/comebin_res/comebin_res_bins")
+    params:
+        out_dir = "data/projects/{project}/{sample_type}/{sample}/bins/comebin",
+        # -L: only bin contigs of at least this many bp; shorter ones stay unbinned. GLAMR's megahit
+        # assemblies go down to 200 bp, so this does filter (samp_7207: 309 of 559 contigs kept).
+        min_contig_len = 1000,
+        checkm2_db = "data/reference/checkm2/CheckM2_database/uniref100.KO.1.dmnd",
+        tmp_dir = "/scratch/$USER/comebin/{sample}"
+    conda: "config/conda_yaml/comebin.yaml"
+    benchmark: "benchmarks/comebin/{sample_type}-{project}__{sample}.txt"
+    log: "logs/comebin/{sample_type}-{project}__{sample}.log"
+    threads: 16
+    resources: mem_mb=100000, time_min=2880, gpu=1, partition="spgpu" # Great Lakes A40 nodes; on Huron use --resources gpu=1
+    priority: 3
+    shell:
+        """
+        # -T must be writable or comebin stops at the start; it holds CheckM/CheckM2/HMMER temp.
+        export TMPDIR={params.tmp_dir}
+        mkdir -p $TMPDIR {params.out_dir}
+
+        # -S auto picks CheckM2 bin selection when CheckM2 works, else COMEBin's marker-score
+        # partition with a warning. checkm2 is a dependency of the conda package, so pass -D
+        # explicitly rather than relying on whatever database checkm2 has configured.
+        comebin-llmopt \
+            -a {input.contigs} \
+            -p {input.bam_dir} \
+            -o {params.out_dir} \
+            -L {params.min_contig_len} \
+            -t {threads} \
+            -d cuda \
+            -T $TMPDIR \
+            -D {params.checkm2_db} 2>&1 | tee {log}
+
+        rm -rf $TMPDIR
+
+        # comebin writes NO_BINS.txt and exits 0 when no usable marker seeds exist; make that look
+        # like GLAMR's NO_BINS convention so standardize_bins still runs for the other binners.
+        if [ ! -d {output.bins} ]; then
+            mkdir -p {output.bins}
+            echo "comebin produced no bins (see {log})" > {params.out_dir}/NO_BINS.txt
+        fi
+        """
+
+# TaxVAMB (VAMB 5) is a semi-supervised binner: it uses per-contig taxonomy alongside
+# composition and co-abundance, so it degrades far more gracefully than plain VAMB on small
+# assemblies. It also drops VAMB 4's hard floor of batchsize * 2**len(batchsteps) contigs
+# (4,096 at stock settings), which plain VAMB trips on isolate-culture assemblies.
+#
+# Unlike rule VAMB this does NOT need the binning BAMs: VAMB 5 takes precomputed abundances
+# via --abundance_tsv, so the MetaBAT-style CoverM table GLAMR already keeps is enough and
+# binning_bam_dir does not have to be overridden.
+rule taxvamb_inputs:
+    input:
+        script = "<code>/make_taxvamb_inputs.R",
+        contigs = rules.rename_contigs.output.contigs,
+        coverage = "data/projects/{project}/{sample_type}/{sample}/bins/metabat_style_contig_coverage.tsv",
+        lca = "data/omics/{sample_type}/{sample}/assembly/megahit_noNORM_annotations/GTDB232_contigLCA/{sample}_contig_lca.tsv"
+    output:
+        taxonomy = "data/projects/{project}/{sample_type}/{sample}/bins/taxvamb/taxonomy.tsv",
+        abundance = "data/projects/{project}/{sample_type}/{sample}/bins/taxvamb/abundance.tsv"
+    singularity: "docker://eandersk/r_microbiome"
+    benchmark: "benchmarks/taxvamb_inputs/{sample_type}-{project}__{sample}.txt"
+    log: "logs/taxvamb_inputs/{sample_type}-{project}__{sample}.log"
+    resources: mem_mb = 50000, time_min = 360
+    priority: 3
+    shell:
+        """
+        pwd
+
+        {input.script} \
+            --contigs={input.contigs} \
+            --coverage={input.coverage} \
+            --lca={input.lca} \
+            --out_taxonomy={output.taxonomy} \
+            --out_abundance={output.abundance} 2>&1 | tee {log}
+        """
+
+rule taxvamb:
+    input:
+        contigs = rules.rename_contigs.output.contigs,
+        taxonomy = rules.taxvamb_inputs.output.taxonomy,
+        abundance = rules.taxvamb_inputs.output.abundance
+    output:
+        outdir = directory("data/projects/{project}/{sample_type}/{sample}/bins/taxvamb/output")
+    conda: "config/conda_yaml/vamb5.yaml"
+    benchmark: "benchmarks/taxvamb/{sample_type}-{project}__{sample}.txt"
+    log: "logs/taxvamb/{sample_type}-{project}__{sample}.log"
+    # CPU, not GPU: bioconda's vamb 5 pulls a CPU-only torch, so --cuda dies with
+    # "Cuda is not available on your PyTorch installation". Pinning a CUDA torch would add ~3 GB
+    # to the env and gain nothing -- unlike rule VAMB (which is pointed at coassemblies), the
+    # assemblies TaxVAMB is for are small enough that training is minutes on CPU, and the standard
+    # partition queues far faster than gpu.
+    threads: 16
+    resources: mem_mb=40000, time_min=5000
+    priority: 3
+    shell:
+        """
+        # TaxVAMB runs Taxometer first to refine the MMseqs2 lineages, which is recommended;
+        # pass --no_predictor to use them as-is.
+        vamb bin taxvamb \
+            --outdir {output.outdir} \
+            --fasta {input.contigs} \
+            --abundance_tsv {input.abundance} \
+            --taxonomy {input.taxonomy} \
+            --minfasta 200000 \
+            -p {threads} 2>&1 | tee {log}
+        """
+
 rule format_coverage_for_metadecoder:
     input:
         script = "<code>/make_metadecoder_coverage.R",
@@ -3322,7 +3447,7 @@ rule metadecoder:
 
 rule standardize_bins:
     input:
-        #"data/projects/{project}/{sample_type}/{sample}/bins/CONCOCT/cut_contigs_10K.fa",
+        "data/projects/{project}/{sample_type}/{sample}/bins/CONCOCT/cut_contigs_10K.fa",
         #"data/projects/{project}/{sample_type}/{sample}/assembly/megahit_noNORM/final.contigs.renamed.fa",
         # SemiBin2 is the default SemiBin for GLAMR; SemiBin 1 (rule semibin) is deprecated but kept in the pipeline, and
         # standardize_bins.R still collects its bins for older samples that have them
@@ -3330,6 +3455,9 @@ rule standardize_bins:
         "data/projects/{project}/{sample_type}/{sample}/bins/METABAT2/.done/",
         "data/projects/{project}/{sample_type}/{sample}/bins/maxbin/.done", 
         "data/projects/{project}/{sample_type}/{sample}/bins/VAMB",
+        # NB: this makes contig_gtdbLCA_mmseqs (182 GB GTDB database, 160 GB RAM) a prerequisite of
+        # binning for every sample, since taxvamb_inputs needs the contig LCA table.
+        "data/projects/{project}/{sample_type}/{sample}/bins/taxvamb/output",
         "data/projects/{project}/{sample_type}/{sample}/bins/metadecoder/.done",
         script = ancient("<code>/standardize_bins.R"),
         #contig_info = "data/projects/{project}/{sample_type}/{sample}/assembly/megahit_noNORM/contigs_info.tsv"
@@ -3411,7 +3539,9 @@ rule make_das_and_drep_inputs:
         concoct_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/concoct_contigs.tsv",
         metadecoder_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/metadecoder_contigs.tsv",
         semibin2_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/semibin2_contigs.tsv",
-        VAMB_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/VAMB_contigs.tsv"
+        VAMB_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/VAMB_contigs.tsv",
+        taxvamb_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/taxvamb_contigs.tsv",
+        comebin_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/comebin_contigs.tsv"
     singularity: "docker://eandersk/r_microbiome"
     benchmark: "benchmarks/make_das_and_drep_inputs/{sample_type}-{project}__{sample}.txt"
     resources: mem_mb = 50000, time_min=1440
@@ -3448,13 +3578,10 @@ checkpoint dastool_new:
     params:
         bin_folder = "data/omics/{sample_type}/{sample}/bins",
         das_prefix = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/output/{sample}",
-        metabat2_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/metabat2_contigs.tsv",
-        maxbin_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/maxbin_contigs.tsv",
-        concoct_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/concoct_contigs.tsv",
-        metadecoder_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/metadecoder_contigs.tsv",
-        semibin2_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/semibin2_contigs.tsv",
-        VAMB_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/VAMB_contigs.tsv"
-    output: 
+        das_dir = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool",
+        # Order here is the order DAS Tool sees the binners in; it only affects tie-breaking.
+        binners = "metabat2 maxbin concoct metadecoder semibin2 VAMB taxvamb comebin"
+    output:
         #summary = "data/projects/{project}/{sample_type}/{sample}/bins/DASTool/_DASTool_summary.txt",
         das_done = touch("data/projects/{project}/{sample_type}/{sample}/bins/das_tool/.done"),
         #das_bins_folder = directory("data/omics/{sample_type}/{sample}/bins/das_tool/output/_DASTool_bins")
@@ -3467,15 +3594,39 @@ checkpoint dastool_new:
     shell:
         """
         mkdir -p $(dirname {params.das_prefix})
-        
+
+        # Build -i/-l from the per-binner contig tables that actually exist, instead of hardcoding
+        # all seven. make_das_and_drep_inputs.R writes {{binner}}_contigs.tsv only for binners in
+        # unique(all_bins$binner), i.e. only those that produced bins, so a fixed list made DAS Tool
+        # die on every sample where a binner was skipped -- all 13 set_65 cultures and samp_1314,
+        # where VAMB cannot run. DAS Tool reported this as "File does not exist: metabat2_contigs.tsv",
+        # naming the first input rather than the missing one, which made it look like a different bug.
+        I=""; L=""
+        for b in {params.binners}; do
+            f={params.das_dir}/${{b}}_contigs.tsv
+            if [ -s "$f" ]; then
+                I="${{I:+$I,}}$f"
+                L="${{L:+$L,}}$b"
+            fi
+        done
+
+        printf "DAS Tool inputs present: %s\n" "${{L:-none}}" 2>&1 | tee {log}
+
+        # Nothing to merge is a legitimate outcome for a tiny assembly, not a failure: .done is
+        # touched either way so the dRep chain is not blocked (nothing in it reads das_tool/.done).
+        if [ -z "$I" ]; then
+            echo "No per-binner contig tables in {params.das_dir}; skipping DAS Tool" 2>&1 | tee -a {log}
+            exit 0
+        fi
+
         DAS_Tool \
-            -i {params.metabat2_contigs},{params.maxbin_contigs},{params.concoct_contigs},{params.metadecoder_contigs},{params.semibin2_contigs},{params.VAMB_contigs} \
+            -i "$I" \
             -c {input.contigs} \
             -o {params.das_prefix} \
-            -l metabat2,maxbin,concoct,metadecoder,semibin2,VAMB \
+            -l "$L" \
             --threads {threads} \
             --write_bins \
-             | tee {log}
+            2>&1 | tee -a {log}
         """
 
 

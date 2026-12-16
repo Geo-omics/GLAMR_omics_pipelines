@@ -1,0 +1,9 @@
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  # VAMB 5 is a separate env from the `vamb` named env (4.1.3) that rule VAMB uses, so the
+  # existing VAMB results stay reproducible. TaxVAMB arrived in 5.0.1; 5.0.4 fixes two bugs
+  # that made TaxVAMB and Taxometer slower and much less accurate, so do not go below it.
+  - vamb>=5.0.4

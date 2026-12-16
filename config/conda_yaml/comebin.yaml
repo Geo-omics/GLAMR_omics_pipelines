@@ -1,0 +1,25 @@
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  # COMEBin-LLMopt (paulzierep/COMEBin-LLMopt), a fork of ziyewang/COMEBin 1.1.0. Its own README:
+  # "a faster, more robust version of COMEBin v1.1.0 ... improved with the help of an LLM coding
+  # agent and benchmarked against the original", and "not an official COMEBin release, and the
+  # COMEBin authors have not reviewed it". Report problems to the fork, not the COMEBin authors.
+  #
+  # Bioconda has 1.1.2; the fork's latest GitHub release is 1.1.3 (2026-12-14), not yet packaged.
+  # Pinned to the packaged version so the env stays reproducible -- bump when bioconda catches up.
+  - comebin-llmopt=1.1.2
+  # pytorch-gpu, NOT plain pytorch: comebin-llmopt depends on `pytorch >=2.12,<2.14`, which resolves
+  # to the CPU-only build on conda-forge, and rule comebin runs `-d cuda`. That is the same trap
+  # that broke the vamb5 env ("Cuda is not available on your PyTorch installation").
+  #
+  # MUST be =2.12, not >=2.12,<2.14. Per COMEBin-LLMopt issue #1, conda-forge built PyTorch 2.13
+  # against a newer protobuf than any TensorFlow build checkm2 can use -- and checkm2 is a
+  # comebin-llmopt dependency, so both a PyTorch and a TensorFlow CUDA stack must coexist here.
+  # Allowing 2.13 sends the solver into that conflict: a libmamba solve ran >50 min without
+  # resolving. This exact combination (2.12 + cuda-version 12.9) is the maintainer's recommended
+  # recipe and was GPU-verified by the reporter; it lands PyTorch 2.12.0 and TensorFlow 2.19.1.
+  - pytorch-gpu=2.12
+  - cuda-version=12.9

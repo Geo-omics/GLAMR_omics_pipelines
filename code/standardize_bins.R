@@ -81,7 +81,29 @@ VAMB_bins <- c(system(paste0("ls ",arguments$sample_dir,"/bins/VAMB/bins/*.fna")
          orig_bin_name = orig_bin_name_w_ext %>% str_remove("\\.[a-z]*$"), 
          binner = "VAMB")
 
-metadecoder_bins <- system(paste0("ls ",arguments$sample_dir,"/bins/metadecoder/bins/*.fasta"), intern = TRUE) %>% 
+# TaxVAMB (rule taxvamb, VAMB 5) writes to bins/taxvamb/output/bins/, a different layout from the
+# VAMB 4 rule above. Its bins are named by cluster number alone ("1.fna", "187.fna"), but
+# new_bin_name is built from the binner and a global row number below, so they can't collide.
+taxvamb_bins <- system(paste0("ls ",arguments$sample_dir,"/bins/taxvamb/output/bins/*.fna"), intern = TRUE) %>%
+  data.frame(orig_bin_path = .) %>%
+  mutate(sample = sample,
+         orig_bin_name_w_ext = orig_bin_path %>% basename(),
+         orig_bin_name = orig_bin_name_w_ext %>% str_remove("\\.[a-z]*$"),
+         binner = "taxvamb")
+
+# COMEBin-LLMopt (rule comebin) writes one FASTA per bin under comebin_res/comebin_res_bins/.
+# The fork's docs never state the extension, so accept any of the three it could plausibly be
+# rather than silently collecting nothing. comebin does not report bins under 200 kb at all.
+comebin_bins <- unlist(lapply(c("fa", "fna", "fasta"), function(ext)
+    system(paste0("ls ", arguments$sample_dir,
+                  "/bins/comebin/comebin_res/comebin_res_bins/*.", ext), intern = TRUE))) %>%
+  data.frame(orig_bin_path = .) %>%
+  mutate(sample = sample,
+         orig_bin_name_w_ext = orig_bin_path %>% basename(),
+         orig_bin_name = orig_bin_name_w_ext %>% str_remove("\\.[a-z]*$"),
+         binner = "comebin")
+
+metadecoder_bins <- system(paste0("ls ",arguments$sample_dir,"/bins/metadecoder/bins/*.fasta"), intern = TRUE) %>%
   data.frame(orig_bin_path = .) %>% 
   mutate(sample = sample,
          orig_bin_name_w_ext = orig_bin_path %>% str_remove(".*metadecoder/bins/"),
@@ -89,7 +111,7 @@ metadecoder_bins <- system(paste0("ls ",arguments$sample_dir,"/bins/metadecoder/
          binner = "metadecoder")
 
 
-all_bins <- bind_rows(metabat_bins, concoct_bins, maxbin_bins, semibin_bins, VAMB_bins, metadecoder_bins,semibin2_bins) %>% 
+all_bins <- bind_rows(metabat_bins, concoct_bins, maxbin_bins, semibin_bins, VAMB_bins, taxvamb_bins, comebin_bins, metadecoder_bins,semibin2_bins) %>%
   filter(sample != "coassembly") %>% 
   mutate(create_time = file.mtime(orig_bin_path)) %>% 
   arrange(create_time) %>% 
