@@ -1,0 +1,7 @@
+# Long-read polishing (legacy profiles): racon rounds with minimap2 alignments
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - racon=1.5.0
+  - minimap2=2.30

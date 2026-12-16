@@ -3,4 +3,4 @@ channels:
   - conda-forge
   - defaults
 dependencies:
-  - das_tool=1.1.4
+  - das_tool=1.1.7

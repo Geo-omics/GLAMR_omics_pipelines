@@ -283,6 +283,59 @@ def stringify(value):
     return ' '.join(i.strip("'{}: ") for i in str(value).split())
 
 
+LONG_READ_PLATFORMS = ('OXFORD_NANOPORE', 'PACBIO_SMRT')
+
+
+def is_long_read_platform(platform):
+    """
+    True if an SRA platform (as stringified by compile_srr_info, e.g.
+    "OXFORD_NANOPORE INSTRUMENT_MODEL MinION") is a long-read platform
+    """
+    return any(i in str(platform).upper() for i in LONG_READ_PLATFORMS)
+
+
+def list_long_read_runs(data):
+    """
+    List the long-read runs in an SRA entry (return of get_entry())
+
+    Unlike get_experiment(), several experiments and runs are allowed: long-read
+    samples are often sequenced on more than one flowcell or SMRT cell, and the
+    runs are concatenated.  Experiments on other (short-read) platforms in the
+    same entry are skipped.  Returns a list of dicts with the keys run,
+    experiment, platform, instrument_model, strategy, and layout.
+    """
+    epset = data['EXPERIMENT_PACKAGE_SET']
+    if 'EXPERIMENT_PACKAGE_list' in epset:
+        expacks = epset['EXPERIMENT_PACKAGE_list']
+    else:
+        expacks = [epset['EXPERIMENT_PACKAGE']]
+
+    runs = []
+    for expack in expacks:
+        exp = expack['EXPERIMENT']
+        platform = exp['PLATFORM']
+        platform_name = next(iter(platform)) if isinstance(platform, dict) else str(platform)
+        if not is_long_read_platform(platform_name):
+            continue
+        try:
+            instrument = platform[platform_name]['INSTRUMENT_MODEL']
+        except (KeyError, TypeError):
+            instrument = None
+        lib = exp['DESIGN']['LIBRARY_DESCRIPTOR']
+        run_set = expack['RUN_SET']
+        run_list = run_set['RUN_list'] if 'RUN_list' in run_set else [run_set['RUN']]
+        for run in run_list:
+            runs.append(dict(
+                run=run['accession'],
+                experiment=exp['accession'],
+                platform=platform_name,
+                instrument_model=instrument,
+                strategy=lib['LIBRARY_STRATEGY'],
+                layout=stringify(lib['LIBRARY_LAYOUT']),
+            ))
+    return runs
+
+
 def compile_srr_info(expack):
     info = {}
     exp = expack['EXPERIMENT']

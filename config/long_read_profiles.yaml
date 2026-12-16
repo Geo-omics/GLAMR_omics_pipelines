@@ -1,0 +1,91 @@
+# Long-read profiles: one entry per read class. The long-read track (long_reads.smk) takes every
+# read-class-specific setting from here, so supporting a new sequencing technology means adding an entry.
+#
+# The key is the read class. Reads live at data/omics/{sample_type}/{sample}/reads/{read_class}_reads.fastq.gz.
+# In the sample sheet (sequencing tab, sequencing_type column) the same name is written with underscores
+# (e.g. pacbio_hifi), which import.Rmd converts to this key.
+#
+# Fields (required unless marked optional; long_reads.smk rejects unknown fields):
+#   platform           pacbio or ont; checked against the FASTQ header and SRA platform by lr_class_check
+#   median_q           optional: [min, max] expected median per-read mean quality (Phred, from nanoq). Reads outside
+#                      the range fail lr_class_check. Leave out to skip the quality check (e.g. CLR, whose quality
+#                      values are often uninformative).
+#   adapter_trim       hifiadapterfilt, porechop_abi, or none
+#   chopper_args       read filtering (chopper) arguments
+#   minimap2_preset    preset for all read mapping (decontamination, polishing, and coverage for binning)
+#   flye_flags         metaFlye flags: the read type flag first (e.g. --nano-hq), then any extras
+#   myloasm_flags      optional: read type flags for myloasm (leave out if myloasm doesn't support the read type)
+#   assemblers         assemblers run for this read class (metaflye, myloasm)
+#   primary_assembler  the assembly that gets gene calling, annotation, binning, and MAG QC/taxonomy
+#   polish             none, racon (2 rounds), or racon_medaka (2 racon rounds, then medaka). Applies to metaFlye
+#                      assemblies; myloasm polishes contigs itself.
+#   medaka_model       optional: medaka model for racon_medaka; must match the basecaller (medaka tools list_models)
+#   spikein_ref        optional: NCBI nucleotide accession of a spike-in to remove along with the human genome
+#   sylph_args         optional: extra sylph profile arguments
+#
+# Assembler support (checked Nov 2026): myloasm 0.7.1 has --hifi and --nano-r10 only (its experimental R9 mode was
+# removed) and doesn't support PacBio CLR, so R9 and CLR are assembled with metaFlye alone.
+
+pacbio-hifi:
+  platform: pacbio
+  median_q: [20, 94]
+  adapter_trim: hifiadapterfilt
+  chopper_args: --minlength 1000
+  minimap2_preset: map-hifi
+  flye_flags: --pacbio-hifi
+  myloasm_flags: --hifi
+  assemblers: [metaflye, myloasm]
+  primary_assembler: myloasm
+  polish: none
+  sylph_args: --read-seq-id 99.5
+
+pacbio-clr:
+  platform: pacbio
+  # no median_q: CLR quality values are often flat or uninformative
+  adapter_trim: none
+  chopper_args: --minlength 1000
+  minimap2_preset: map-pb
+  flye_flags: --pacbio-raw
+  assemblers: [metaflye]
+  primary_assembler: metaflye
+  polish: racon  # arrow/gcpp needs subread BAMs with kinetics, which we rarely have
+
+# R9.4.1 called before Guppy 5
+ont-r9:
+  platform: ont
+  median_q: [6, 14]
+  adapter_trim: porechop_abi
+  chopper_args: --quality 8 --minlength 1000
+  minimap2_preset: map-ont
+  flye_flags: --nano-raw
+  assemblers: [metaflye]
+  primary_assembler: metaflye
+  polish: racon  # medaka 2.x has no models for pre-Guppy 5 basecalls
+  spikein_ref: NC_001416.1  # lambda phage: ONT's DNA control strand
+
+# R9.4.1 called with Guppy 5+ (sup/hac)
+ont-r9-sup:
+  platform: ont
+  median_q: [11, 20]
+  adapter_trim: porechop_abi
+  chopper_args: --quality 10 --minlength 1000
+  minimap2_preset: map-ont
+  flye_flags: --nano-hq --read-error 0.05
+  assemblers: [metaflye]
+  primary_assembler: metaflye
+  polish: racon_medaka
+  medaka_model: r941_min_sup_g507
+  spikein_ref: NC_001416.1
+
+ont-r10:
+  platform: ont
+  median_q: [14, 60]
+  adapter_trim: porechop_abi
+  chopper_args: --quality 12 --minlength 1000
+  minimap2_preset: map-ont
+  flye_flags: --nano-hq
+  myloasm_flags: --nano-r10
+  assemblers: [metaflye, myloasm]
+  primary_assembler: myloasm
+  polish: none
+  spikein_ref: NC_001416.1

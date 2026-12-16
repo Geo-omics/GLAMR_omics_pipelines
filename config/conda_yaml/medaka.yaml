@@ -1,0 +1,6 @@
+# Long-read polishing (legacy ONT profiles): medaka consensus after racon
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - medaka=2.2.2

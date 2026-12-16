@@ -154,6 +154,13 @@ rule get_reads_prep:
                     expack = pypelib.sra.get_experiment(accn, data, sample_type=wildcards.sample_type)
 
                 info = pypelib.sra.compile_srr_info(expack)
+                # Long reads have their own track (long_reads.smk); never let them into the short-read QC
+                if pypelib.sra.is_long_read_platform(info['platform']):
+                    raise RuntimeError(
+                        f'{wildcards.sample}: {accn} is a long-read run ({info["platform"]}). Set sequencing_type '
+                        f'in the sample sheet to its long-read class and re-import it (see '
+                        f'config/long_read_profiles.yaml)'
+                    )
                 with open(output.runinfo0, 'w') as ofile:
                     json.dump(info, ofile, indent=4)
                     ofile.write('\n')
@@ -177,6 +184,12 @@ rule get_reads_prep:
                     )
             else:
                 # non-SRA dataset
+                long_read_info = f"data/omics/{wildcards.sample_type}/{wildcards.sample}/reads/long_read_info.yaml"
+                if exists(long_read_info):
+                    raise RuntimeError(
+                        f'{wildcards.sample} has long reads ({long_read_info}); it is processed by the long-read '
+                        f'track (long_reads.smk), not the short-read QC'
+                    )
 
                 # Compile runinfo from existing raw reads files.  We will
                 # meaningfully populate "layout" and "spots".  There will be
@@ -1340,6 +1353,8 @@ rule rename_contigs:
         contigs = "data/omics/{sample_type}/{sample}/assembly/megahit_noNORM/final.contigs.renamed.fa",
         contig_info = "data/omics/{sample_type}/{sample}/assembly/megahit_noNORM/contigs_info.tsv"
         #done = touch("data/omics/{sample_type}/{sample}/assembly/megahit/.contigs_renamed")
+    params:
+        extra_args = ""  # e.g. -f <metaFlye assembly_info.txt> (long_reads.smk)
     container: "docker://eandersk/r_microbiome"
     resources: time_min=200, mem_mb = 50000
     shell:
@@ -1350,7 +1365,7 @@ rule rename_contigs:
             -i {input.contigs} \
             -o {output.contigs} \
             -s {output.contig_info} \
-            -p {wildcards.sample}
+            -p {wildcards.sample} {params.extra_args}
         """
 
 rule quast_megahit:
@@ -3006,13 +3021,21 @@ rule maxbin2:
     priority: 3
     shell:
         """
-        pwd 
+        pwd
+        # MaxBin2 exits 255 when too few marker genes are found to seed bins; treat that as "no bins"
         run_MaxBin.pl -contig {input.contigs} \
             -markerset 107 \
             -thread {threads} \
             -min_contig_length 2000\
 	        -out {params.bin_dir} \
-	        -abund_list {input.depth}
+	        -abund_list {input.depth} || {{
+            if grep -q "dataset cannot be binned" {params.bin_dir}.log; then
+                echo "MaxBin2 found too few marker genes to bin this sample; no maxbin bins"
+                touch {output.summary}
+            else
+                exit 1
+            fi
+        }}
         """
 
 rule semibin_ref_download:
@@ -3104,7 +3127,9 @@ rule semibin2:
         contig_bins = "data/projects/{project}/{sample_type}/{sample}/bins/semibin2/contig_bins.tsv",
         done = touch("data/projects/{project}/{sample_type}/{sample}/bins/semibin2/.done")
     params:
-        out_dir = "data/projects/{project}/{sample_type}/{sample}/bins/semibin2"
+        out_dir = "data/projects/{project}/{sample_type}/{sample}/bins/semibin2",
+        # bin_short for short-read assemblies; the long-read track (lr_semibin2) overrides this with bin_long
+        bin_mode = "bin_short"
     conda: "config/conda_yaml/semibin2.yaml"
     benchmark: "benchmarks/semibin2/{sample_type}-{project}__{sample}.txt"
     log: "logs/semibin2/{sample_type}-{project}__{sample}.log"
@@ -3123,7 +3148,7 @@ rule semibin2:
             --data-split {input.data_split} \
             -o {params.out_dir} 2>&1 | tee {log}
 
-        SemiBin2 bin_short \
+        SemiBin2 {params.bin_mode} \
             --engine auto \
             --threads {threads} \
             --compression none \
@@ -3232,7 +3257,8 @@ rule standardize_bins:
         bins_linked = "data/projects/{project}/{sample_type}/{sample}/bins/all_raw_bins/.bins_linked"
     params: 
         sample = "{sample}",
-        sample_dir = "data/projects/{project}/{sample_type}/{sample}"
+        sample_dir = "data/projects/{project}/{sample_type}/{sample}",
+        bins_dir = "data/projects/{project}/{sample_type}/{sample}/bins"
     benchmark: "benchmarks/standardize_bins/{sample_type}-{project}__{sample}.txt"
     singularity: "docker://eandersk/r_microbiome"
     resources: mem_mb = 50000, time_min=360
@@ -3240,7 +3266,7 @@ rule standardize_bins:
     shell:
         """
         pwd
-        {input.script} --sample_dir={params.sample_dir} --contig_info={input.contig_info}
+        {input.script} --sample_dir={params.sample_dir} --contig_info={input.contig_info} --bins_dir={params.bins_dir}
         """
 
 rule checkm_new_per_sample:
@@ -3257,6 +3283,12 @@ rule checkm_new_per_sample:
     priority: 4
     shell:
         """
+        # No raw bins (no binner produced any): write a header-only table so downstream rules see "no bins"
+        if ! compgen -G "{params.in_dir}/*.fa" > /dev/null; then
+            echo "No bins in {params.in_dir}, writing an empty CheckM table"
+            printf 'Bin Id\\tMarker lineage\\t# genomes\\t# markers\\t# marker sets\\t0\\t1\\t2\\t3\\t4\\t5+\\tCompleteness\\tContamination\\tStrain heterogeneity\\n' > {output.results}
+            exit 0
+        fi
         checkm lineage_wf --tab_table -f {output.results} -x fa -t {threads} {params.in_dir} {params.out_dir}
         """
 
@@ -3276,6 +3308,14 @@ rule checkm2:
     shell:
         """
         # Database can be dowloaded with checkm2 database --download --path {{path}}
+
+        # No raw bins (no binner produced any): write a header-only report so downstream rules see "no bins"
+        if ! compgen -G "{params.in_dir}/*.fa" > /dev/null; then
+            echo "No bins in {params.in_dir}, writing an empty CheckM2 report"
+            mkdir -p {output.results}
+            printf 'Name\\tCompleteness\\tContamination\\n' > {output.results}/quality_report.tsv
+            exit 0
+        fi
 
         checkm2 predict \
             --threads {threads} \
@@ -3297,6 +3337,7 @@ rule make_das_and_drep_inputs:
         drep_bins_linked = "data/projects/{project}/{sample_type}/{sample}/bins/bins_for_drep/.bins_linked"
     params: 
         sample_dir = "data/projects/{project}/{sample_type}/{sample}",
+        bins_dir = "data/projects/{project}/{sample_type}/{sample}/bins",
         metabat2_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/metabat2_contigs.tsv",
         maxbin_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/maxbin_contigs.tsv",
         concoct_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/concoct_contigs.tsv",
@@ -3310,7 +3351,7 @@ rule make_das_and_drep_inputs:
     shell:
         """
         pwd
-        {input.script} --sample_dir={params.sample_dir}
+        {input.script} --sample_dir={params.sample_dir} --bins_dir={params.bins_dir}
         """
 
 rule checkm_new:
@@ -3338,13 +3379,10 @@ checkpoint dastool_new:
         checkm_res = "data/projects/{project}/{sample_type}/{sample}/bins/all_raw_bins/checkm.txt"
     params:
         bin_folder = "data/omics/{sample_type}/{sample}/bins",
+        das_dir = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool",
         das_prefix = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/output/{sample}",
-        metabat2_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/metabat2_contigs.tsv",
-        maxbin_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/maxbin_contigs.tsv",
-        concoct_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/concoct_contigs.tsv",
-        metadecoder_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/metadecoder_contigs.tsv",
-        semibin2_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/semibin2_contigs.tsv",
-        VAMB_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/VAMB_contigs.tsv"
+        # <binner>_contigs.tsv tables in das_dir (written by make_das_and_drep_inputs)
+        binners = ["metabat2", "maxbin", "concoct", "metadecoder", "semibin2", "VAMB"]
     output: 
         #summary = "data/projects/{project}/{sample_type}/{sample}/bins/DASTool/_DASTool_summary.txt",
         das_done = touch("data/projects/{project}/{sample_type}/{sample}/bins/das_tool/.done"),
@@ -3357,13 +3395,25 @@ checkpoint dastool_new:
     priority: 4
     shell:
         """
-        mkdir -p $(dirname {params.das_prefix})
-        
+        mkdir -p $(dirname {params.das_prefix}) $(dirname {log})
+
+        # Only binners with qualifying bins: DAS_Tool errors out on an empty or missing contig table
+        tables=(); labels=()
+        for b in {params.binners}; do
+            if [[ -s {params.das_dir}/${{b}}_contigs.tsv ]]; then
+                tables+=({params.das_dir}/${{b}}_contigs.tsv); labels+=($b)
+            fi
+        done
+        if [[ ${{#tables[@]}} -eq 0 ]]; then
+            echo "No binner produced qualifying bins, skipping DAS_Tool" | tee {log}
+            exit 0
+        fi
+
         DAS_Tool \
-            -i {params.metabat2_contigs},{params.maxbin_contigs},{params.concoct_contigs},{params.metadecoder_contigs},{params.semibin2_contigs},{params.VAMB_contigs} \
+            -i $(IFS=,; echo "${{tables[*]}}") \
             -c {input.contigs} \
             -o {params.das_prefix} \
-            -l metabat2,maxbin,concoct,metadecoder,semibin2,VAMB \
+            -l $(IFS=,; echo "${{labels[*]}}") \
             --threads {threads} \
             --write_bins \
              | tee {log}
@@ -5650,7 +5700,7 @@ rule sylph:
         # Run sylph-tax
         sylph-tax taxprof \
             {output.profile} \
-            -t GTDB_r232 \
+            -t data/reference/sylph/tax_data/gtdb_r232_metadata.tsv.gz \
             -o {params.mpa_prefix}  2>> {log}
             
         echo "Finished sylph for {wildcards.sample}" >&2
@@ -5690,7 +5740,7 @@ rule sylph_ribodeplete:
         # Run sylph-tax (output is named after the read file, so it won't collide with the standard sylph rule)
         sylph-tax taxprof \
             {output.profile} \
-            -t GTDB_r232 \
+            -t data/reference/sylph/tax_data/gtdb_r232_metadata.tsv.gz \
             -o {params.mpa_prefix}  2>> {log}
 
         echo "Finished sylph for {wildcards.sample}" >&2
@@ -5703,7 +5753,8 @@ rule sylph_hifi:
     output:
         profile = "data/omics/{sample_type}/{sample}/sylph/hifi_profile-{database}.tsv"
     params:
-        mpa_prefix = "data/omics/{sample_type}/{sample}/sylph/"
+        mpa_prefix = "data/omics/{sample_type}/{sample}/sylph/",
+        extra_args = "--read-seq-id 99.5"
     conda: "config/conda_yaml/sylph.yaml"
     benchmark: "benchmarks/sylph_hifi/{sample_type}-{sample}__{database}.txt"
     log: "logs/sylph_hifi/{sample_type}_{sample}__{database}.log"
@@ -5713,7 +5764,7 @@ rule sylph_hifi:
         """
         # Record metadata to the log file
         exec 2> {log}               # Redirect all stderr for this block to the log
-        echo "Starting sylph (PacBio HiFi) for {wildcards.sample} using {wildcards.database}" >&2
+        echo "Starting sylph (long reads) for {wildcards.sample} using {wildcards.database}" >&2
         echo "Input reads: {input.reads}" >&2
 
         # Run sylph profile, single-end / long-read mode
@@ -5722,17 +5773,17 @@ rule sylph_hifi:
             -r {input.reads} \
             -t {threads} \
             --estimate-unknown \
-            --read-seq-id 99.5 \
+            {params.extra_args} \
             > {output.profile} 2>> {log}
 
         # Run sylph-tax
         sylph-tax taxprof \
             {output.profile} \
-            -t GTDB_r232 \
+            -t data/reference/sylph/tax_data/gtdb_r232_metadata.tsv.gz \
             -o {params.mpa_prefix} \
             --overwrite 2>> {log}
 
-        echo "Finished sylph (PacBio HiFi) for {wildcards.sample}" >&2
+        echo "Finished sylph (long reads) for {wildcards.sample}" >&2
         """
 
 rule eukcc:
@@ -5765,3 +5816,10 @@ rule eukcc:
 
         rm -rf {output.out_dir}/refine_workdir
         """
+
+
+###############################################################################
+## Long-read metagenomes (PacBio HiFi/CLR, ONT R9/R10): see long_reads.smk
+## and config/long_read_profiles.yaml. Included last because it reuses rules defined above.
+###############################################################################
+include: "long_reads.smk"

@@ -59,7 +59,81 @@ new_accessions <- new_imports %>%
 map(new_accessions$raw_reads_dir,dir.create,recursive = TRUE)
 map2(new_accessions$Accession_Number, paste0(new_accessions$raw_reads_dir,"/accession"), write_lines)
 
+# Long-read SRA samples: also write long_read_info.yaml so they go to the long-read track (rule lr_get_sra_reads
+# downloads and concatenates their runs); the short-read get_reads_prep refuses them
+new_long_read_accessions <- new_imports %>%
+  select(SampleID, sample_type, StudyID, Accession_Number, sequencing_type) %>%
+  distinct() %>%
+  mutate(read_class = long_read_class(sequencing_type)) %>%
+  filter(!is.na(read_class), !is.na(Accession_Number), !Accession_Number %in% c("NF", "NA"))
 
+pmap(new_long_read_accessions %>% select(SampleID, sample_type, read_class, StudyID, accession = Accession_Number),
+     import_long_reads)
+
+
+```
+
+Long-read routing. The sample sheet's `sequencing_type` (sequencing tab) decides whether a sample's reads go to the
+short-read pipeline (blank or "illumina") or the long-read track. Long-read values are the profile names in
+config/long_read_profiles.yaml written with underscores (pacbio_hifi, pacbio_clr, ont_r9, ont_r9_sup, ont_r10).
+Long reads are written to `reads/{read_class}_reads.fastq.gz` (several files, e.g. flowcells or SMRT cells, are
+concatenated) with a `reads/long_read_info.yaml` provenance record; the pipeline routes on these (see long_reads.smk).
+Before filling in sequencing_type for new data, `code/suggest_long_read_class.R` can suggest a class from the reads.
+```{r}
+lr_read_classes <- names(yaml::read_yaml("config/long_read_profiles.yaml"))
+
+# Sheet value -> profile key (NA for short reads); stops on values that aren't a known profile
+long_read_class <- function(sequencing_type) {
+  key <- sequencing_type %>% str_trim() %>% str_to_lower() %>% str_replace_all("_", "-")
+  key[is.na(key) | key %in% c("", "illumina")] <- NA_character_
+  unknown <- setdiff(na.omit(key), lr_read_classes)
+  if (length(unknown) > 0) {
+    stop("sequencing_type value(s) not in config/long_read_profiles.yaml: ", paste(unknown, collapse = ", "),
+         ". Add a profile for new read types before importing.")
+  }
+  key
+}
+
+# Place one long-read sample: reads (symlink for one file, concatenation for several), info yaml, and project link.
+# source_files are paths relative to the GLAMR root (or absolute); accession is for SRA samples (no local files).
+import_long_reads <- function(SampleID, sample_type, read_class, StudyID, source_files = character(), accession = NA,
+                              platform = NA, instrument_model = NA, notes = NA) {
+  sample_dir <- glue("data/omics/{sample_type}s/{SampleID}")
+  reads_dir <- glue("{sample_dir}/reads")
+  reads_fp <- glue("{reads_dir}/{read_class}_reads.fastq.gz")
+  dir.create(reads_dir, recursive = TRUE, showWarnings = FALSE)
+
+  if (length(source_files) == 1) {
+    fs::link_create(fs::path_abs(source_files), reads_fp)
+  } else if (length(source_files) > 1) {
+    # gzip members concatenate into a valid gzip file
+    status <- system(paste("cat", paste(shQuote(source_files), collapse = " "), ">", shQuote(reads_fp)))
+    if (status != 0) stop("Concatenating reads failed for ", SampleID)
+  } else if (is.na(accession)) {
+    stop("No read files or accession for ", SampleID)
+  }
+  if (!is.na(accession)) write_lines(accession, glue("{reads_dir}/accession"))
+
+  info <- list(read_classes = list(read_class),
+               class_source = "sample sheet (sequencing_type)",
+               source = if (length(source_files) > 0) "local" else "sra",
+               accession = if (is.na(accession)) NULL else accession,
+               platform = if (is.na(platform)) NULL else platform,
+               instrument_model = if (is.na(instrument_model)) NULL else instrument_model,
+               source_files = if (length(source_files) > 0) as.list(as.character(fs::path_abs(source_files))) else NULL,
+               imported = as.character(Sys.Date()),
+               notes = if (is.na(notes)) NULL else notes)
+  yaml::write_yaml(purrr::compact(info), glue("{reads_dir}/long_read_info.yaml"))
+
+  project_type_dir <- glue("data/projects/{StudyID}/{sample_type}s")
+  dir.create(project_type_dir, recursive = TRUE, showWarnings = FALSE)
+  if (!file.exists(glue("{project_type_dir}/{SampleID}"))) {
+    file.symlink(glue("../../../../{sample_dir}"), glue("{project_type_dir}/{SampleID}"))
+  }
+
+  tibble(SampleID, sample_type, StudyID, read_class, imported_read_fp = reads_fp,
+         import_sucess = file.exists(reads_fp) | !is.na(accession), import_time = date())
+}
 ```
 
 This is the main way local data is imported, using either externally generated files_to_import, or files_to_import constructed below on a per input basis
@@ -67,6 +141,9 @@ This is the main way local data is imported, using either externally generated f
 #files_to_import <- read_tsv("import/import_data.txt")
 
 import_table <- files_to_import %>% 
+  # Long-read class from the sample sheet (master copy); NA = short reads
+  left_join(sequencing %>% select(SampleID, sequencing_type) %>% distinct(SampleID, .keep_all = TRUE), by = "SampleID") %>%
+  mutate(read_class = long_read_class(sequencing_type)) %>%
   pivot_longer(c("F_reads","R_reads"),names_to = "read_type", values_to = "reads") %>%
   mutate(read_dir = if_else(read_type == "F_reads","fwd","rev")) %>% 
   rowwise() %>% 
@@ -76,8 +153,9 @@ import_table <- files_to_import %>%
          compressed_staged_read_fp = if_else(is_compressed == TRUE, staged_read_fp, paste0(staged_read_fp,".gz")),
          sample_dir = glue("data/omics/{sample_type}s/{SampleID}"),
          raw_reads_dir = glue("{sample_dir}/reads"),
-         imported_read_fp = case_when(str_detect(staged_read_fp, "pacbio[hH]ifi") ~ glue("{raw_reads_dir}/pacbio-hifi_reads.fastq.gz"),
-                                      .default = glue("{raw_reads_dir}/raw_{read_dir}_reads.fastq.gz")),
+         imported_read_fp = if_else(!is.na(read_class),
+                                    glue("{raw_reads_dir}/{read_class}_reads.fastq.gz"),
+                                    glue("{raw_reads_dir}/raw_{read_dir}_reads.fastq.gz")),
          previously_imported = file.exists(imported_read_fp)) %>% 
   filter(read_dir == "fwd")
 
@@ -94,8 +172,16 @@ mapply(dir.create,base::unique(new_imports$raw_reads_dir),MoreArgs = list(recurs
 # 
 # parallel::mcmapply(R.utils::gzip,to_compress$staged_read_fp,mc.cores = 48)
 
-# symlink forward and reverse reads
-fs::link_create(paste0("../../../../../", new_imports$compressed_staged_read_fp),new_imports$imported_read_fp)
+# Long reads: one file per sample (concatenated if staged as several), plus long_read_info.yaml
+long_read_imports <- new_imports %>%
+  filter(!is.na(read_class)) %>%
+  group_by(SampleID, sample_type, read_class, StudyID) %>%
+  summarise(source_files = list(as.character(compressed_staged_read_fp)), .groups = "drop")
+pmap(long_read_imports, import_long_reads)
+
+# symlink forward and reverse reads (short reads)
+short_read_imports <- new_imports %>% filter(is.na(read_class))
+fs::link_create(paste0("../../../../../", short_read_imports$compressed_staged_read_fp),short_read_imports$imported_read_fp)
 ```
 
 cross-link files in project dirs

@@ -1,0 +1,6 @@
+# Long-read QC: read statistics (read-level mean quality) used by lr_class_check
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - nanoq=0.10.0

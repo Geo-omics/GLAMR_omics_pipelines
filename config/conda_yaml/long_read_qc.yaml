@@ -1,0 +1,10 @@
+# Long-read QC (lr_trim_filter): adapter removal (HiFiAdapterFilt for PacBio HiFi, porechop_abi for ONT) and
+# length/quality filtering (chopper)
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - hifiadapterfilt=3.0.0
+  - porechop_abi=0.5.1
+  - chopper=0.15.0
+  - pigz
