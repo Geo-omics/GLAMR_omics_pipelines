@@ -307,6 +307,35 @@ kraken_reads <- Sys.glob("data/omics/*/*/kraken_fastp/*_out.txt") %>%
 walk(kraken_reads$file, ~ system(str_glue("zstd -T24 -12 --force --rm {.x}")))
 
 
+# Delete contig_coverage_all_stats.tsv tables that already have a zstd copy
+# The .tsv is not temp() in rule contig_coverage, so a run that doesn't request the .zst
+# (rule compress_contig_coverage_all_stats) can't delete it uncompressed; it is removed here instead.
+# Only tables whose .tsv.zst exists, is non-empty, and passes `zstd -t` are deleted
+# (the 2026-11-20 in-place compression left 15 damaged .zst files). Nothing is compressed here.
+
+all_stats_tables <- Sys.glob("data/omics/*/*/bins/contig_coverage_all_stats.tsv") %>%
+  data.frame(tsv = ., unglue::unglue_data(.,"data/omics/{sample_type}/{SampleID}/bins/contig_coverage_all_stats.tsv")) %>%
+  mutate(zst = paste0(tsv, ".zst"),
+         zst_exists = fs::file_exists(zst)) %>%
+  filter(zst_exists) %>%
+  mutate(zst_size = fs::file_size(zst)) %>%
+  filter(zst_size > 0) %>%
+  mutate(zst_ok = map_lgl(zst, ~ system2("zstd", c("-q", "-t", shQuote(.x))) == 0, .progress = TRUE))
+
+str_glue("{sum(!all_stats_tables$zst_ok)} contig_coverage_all_stats .zst files failed `zstd -t`; their .tsv is kept. Investigate:")
+all_stats_tables %>% filter(!zst_ok) %>% pull(zst)
+
+all_stats_to_delete <- all_stats_tables %>%
+  filter(zst_ok) %>%
+  mutate(tsv_size = fs::file_size(tsv),
+         delete_date = lubridate::now()) %>%
+  write_tsv("data/storage_reclamation/contig_coverage_all_stats_removal.tsv",append = TRUE)
+
+str_glue("{sum(all_stats_to_delete$tsv_size)} of storage space can be reclaimed by deleting contig_coverage_all_stats.tsv tables that already have a verified .zst")
+
+fs::file_delete(all_stats_to_delete$tsv)
+
+
 
 
 

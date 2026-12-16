@@ -3,5 +3,15 @@ channels:
   - bioconda
   - defaults
 dependencies:
-  - coverm=0.7.0
+  # Bumped 0.7.0 -> 0.8.0 on 2026-12-16. NOTE 0.8.0 was released 2026-07-08 and therefore does NOT
+  # include Anders' merged CoverM PRs (#313, #314, #315, #318, all 2026-11-17/18) that cut
+  # coverage-printing memory and add --sort-memory; those need a build from git (>= commit 43e27b6).
+  # Deliberately on the release for now -- see git history for the post-deploy cargo build if the
+  # low-memory coverage fixes become necessary for big samples.
+  - coverm=0.8.0
+  # rule map_to_contigs maps with `coverm make --mapper strobealign`. coverm only requires
+  # `strobealign >=0.11.0` with no upper bound, so the env built 2024-12-13 drifted to 0.15.0 --
+  # the same unbounded-dependency pattern that let bakta resolve a broken diamond. Pin it so the
+  # mapper version is a deliberate choice and a rebuild cannot silently change read mapping.
+  - strobealign=0.20.0
   - parallel=20240722

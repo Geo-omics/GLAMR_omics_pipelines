@@ -1594,7 +1594,7 @@ rule calc_gene_abundance:
     output:
         reads_vs_genes_rpkm = "data/omics/{sample_type}/{sample}/genes/{sample}_READSvsGENES.rpkm",
         reads_vs_contigs_rpkm = "data/omics/{sample_type}/{sample}/assembly/{sample}_READSvsCONTIGS.rpkm",
-        reads_vs_assembly_sam_gz = "data/omics/{sample_type}/{sample}/assembly/{sample}_READSvsCONTIGS.sam.gz"
+        reads_vs_assembly_sam_gz = temp("data/omics/{sample_type}/{sample}/assembly/{sample}_READSvsCONTIGS.sam.gz") # nothing downstream uses it
     params:
         reads_vs_assembly_sam = "data/omics/{sample_type}/{sample}/assembly/{sample}_READSvsCONTIGS.sam"
     conda: "config/conda_yaml/main.yaml"
@@ -1619,7 +1619,7 @@ rule calc_gene_abundance_metaT:
     output:
         reads_vs_genes_rpkm = "data/omics/metatranscriptomes/{sample}/genes/{sample}_READSvsGENES.rpkm",
         reads_vs_contigs_rpkm = "data/omics/metatranscriptomes/{sample}/assembly/{sample}_READSvsCONTIGS.rpkm",
-        reads_vs_assembly_sam_gz = "data/omics/metatranscriptomes/{sample}/assembly/{sample}_READSvsCONTIGS.sam.gz"
+        reads_vs_assembly_sam_gz = temp("data/omics/metatranscriptomes/{sample}/assembly/{sample}_READSvsCONTIGS.sam.gz") # nothing downstream uses it
     params:
         reads_vs_assembly_sam = "data/omics/metatranscriptomes/{sample}/assembly/{sample}_READSvsCONTIGS.sam"
     conda: "config/conda_yaml/main.yaml"
@@ -2900,8 +2900,14 @@ rule map_to_contigs:
         #bam_dir = temp(directory("data/projects/{project}/{sample_type}/{sample}/bins/bam"))
         bam_dir = temp(directory(config["binning_bam_dir"]))
     params:
-        mapper = "minimap2-sr",
-        #mapper = "strobealign"
+        # Switched from minimap2-sr to strobealign 2026-12-16 (Anders). strobealign is pinned to
+        # 0.20.0 in coverm.yaml; coverm itself only asks for >=0.11.0, so without the pin a rebuild
+        # could silently change read mapping.
+        # NB: this changes contig_coverage / metabat_style_contig_coverage.tsv, so coverage (and
+        # every binner that reads it, including taxvamb's abundance table) is not comparable
+        # between samples mapped before and after this date.
+        mapper = "strobealign",
+        #mapper = "minimap2-sr"
     conda: "config/conda_yaml/coverm.yaml"
     benchmark: "benchmarks/map_to_contigs/{sample_type}-{project}__{sample}.txt"
     threads: 32
@@ -2974,6 +2980,22 @@ rule contig_coverage:
         rm -r {params.tmpdir}
         """
 
+
+# Wide coverm table (~9 stats x every mapped sample per contig, mostly zeros) is large but
+# compresses to ~25-40% with zstd. Nothing in the pipeline reads it. The .tsv is deliberately
+# NOT temp(): a run that skipped this target would delete it uncompressed. Once the .zst
+# exists, the .tsv is removed by the manual storage-reclaim script instead.
+rule compress_contig_coverage_all_stats:
+    input: rules.contig_coverage.output.coverage_full
+    output: "data/projects/{project}/{sample_type}/{sample}/bins/contig_coverage_all_stats.tsv.zst"
+    conda: "config/conda_yaml/zstd.yaml"
+    threads: 8
+    resources: mem_mb=8000, time_min=240
+    priority: 2
+    shell:
+        """
+        zstd -T{threads} -12 --force -o {output} {input}
+        """
 
 rule index_contig_coverage:
     input:
