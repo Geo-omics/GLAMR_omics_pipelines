@@ -2149,73 +2149,155 @@ rule reads_unirefLCA_mmseqs:
         report = "data/omics/{sample_type}/{sample}/{sample}_report"
     conda:  "config/conda_yaml/mmseqs.yaml"
     params:
-        #unirefDB = "/home/kiledal/scratch_gdick1/mmseqs_unirefdb/mmseqs2/uniref100",
-        unirefDB = "data/reference/mmseqs2/uniref100",
-        out_prefix = "data/omics/{sample_type}/{sample}/{sample}",
-        tmp_dir = "/home/kiledal/scratch_gdick1/mmseqs/{sample}/tmp",
-        # tmp_dir = "/dev/shm/akiledal/mmseqs2",
-        # tmp_fwd_reads = "/home/kiledal/scratch_gdick1/mmseqs/{sample}/{sample}__fwd.fastq.gz",
-        # tmp_rev_reads = "/home/kiledal/scratch_gdick1/mmseqs/{sample}/{sample}__rev.fastq.gz",
-        #tmp_dir = "/tmp/kiledal/mmseqs2/{sample}",
-        # tmp_fwd_reads = "/tmp/kiledal/mmseqs2/{sample}/{sample}__fwd.fastq.gz",
-        # tmp_rev_reads = "/tmp/kiledal/mmseqs2/{sample}/{sample}__rev.fastq.gz"
-        #tmp_dir = "/old-geomicro/kiledal-extra/mmseqs_tmp/{sample}",
-        tmp_fwd_reads = "/old-geomicro/kiledal-extra/mmseqs_tmp/{sample}/{sample}__fwd.fastq.gz",
-        tmp_rev_reads = "/old-geomicro/kiledal-extra/mmseqs_tmp/{sample}/{sample}__rev.fastq.gz"
+        unirefDB       = config["read_taxonomy"]["db"],
+        out_prefix     = "data/omics/{sample_type}/{sample}/{sample}",
+        sensitivity    = config["read_taxonomy"]["sensitivity"],
+        orf_filter     = config["read_taxonomy"]["orf_filter"],
+        orf_filter_s   = config["read_taxonomy"]["orf_filter_s"],
+        min_seq_id     = config["read_taxonomy"]["min_seq_id"],
+        evalue         = config["read_taxonomy"]["evalue"],
+        max_seqs       = config["read_taxonomy"]["max_seqs"],
+        lca_mode       = config["read_taxonomy"]["lca_mode"],
+        extra_args     = config["read_taxonomy"]["extra_args"],
+        min_free_gb    = config["read_taxonomy"]["scratch_min_free_gb"],
+        scratch_dirs   = " ".join(config["read_taxonomy"]["scratch_dirs"]),
     benchmark: "benchmarks/reads_unirefLCA_mmseqs/{sample_type}-{sample}.txt"
     log: "logs/reads_unirefLCA_mmseqs/{sample_type}-{sample}.log"
-    threads: 52
+    threads: 32
     resources:
-        #mem_mb = 1450000, time_min=20000, partition = "largemem"
-        #mem_mb = 160000, time_min=20000
-        #mem_mb=170000, time_min=19440  # standard for great lakes
-        mem_mb=700000, time_min=19440  # geomicro
+        mem_mb = 160000, time_min = 19440
     shell:
         """
-        export TMPDIR={params.tmp_dir}
-        
-        # Different tmp dir if running on lab servers
-        [[ "${{HOSTNAME}}" == "cayman" || "${{HOSTNAME}}" == "vondamm" || "${{HOSTNAME}}" == "alpena" ]] && export TMPDIR=/scratch/$USER/mmseqs/{wildcards.sample}/tmp
+        exec > >(tee {log}) 2>&1
+        set -euo pipefail
 
-        mkdir -p $TMPDIR
+        # ---- Right-size threads and memory to the machine we actually landed on ----
+        # resources.* is what Snakemake asked for; it is not necessarily what this
+        # host has. Taking the min of the two keeps one rule usable on a 186 GB
+        # workstation, a 754 GB lab server, and a SLURM allocation.
+        HOST_CPUS=$(nproc)
+        THREADS={threads}
+        [[ -n "${{SLURM_CPUS_PER_TASK:-}}" ]] && THREADS=$SLURM_CPUS_PER_TASK
+        (( THREADS > HOST_CPUS )) && THREADS=$HOST_CPUS
 
-        # Log how much temp space is available, can cause job to fail
-        printf "\nTemp directory storage available:\n" 2>&1 | tee {log}
-        df -h $TMPDIR 2>&1 | tee -a {log}
-        printf "\n\n" 2>&1 | tee -a {log}
+        HOST_MEM_MB=$(( $(awk '/MemTotal/{{print $2}}' /proc/meminfo) / 1024 ))
+        MEM_MB={resources.mem_mb}
+        [[ -n "${{SLURM_MEM_PER_NODE:-}}" ]] && MEM_MB=$SLURM_MEM_PER_NODE
+        (( MEM_MB > HOST_MEM_MB )) && MEM_MB=$HOST_MEM_MB
+        SPLIT_MEM_GB=$(( MEM_MB * 8 / 10 / 1024 ))
 
-        # Previous copied reads to temp space, but no longer think this is nescessary. Should be deleted.
-        #cp {input.fwd_reads} {params.tmp_fwd_reads}
-        #cp {input.rev_reads} {params.tmp_rev_reads}
+        # ---- Pick temp space: first candidate that is writable with enough room ----
+        # mmseqs writes hundreds of GB of intermediates here. Note that this is a
+        # capacity/NFS-politeness choice, not a speed one: this workload is
+        # CPU-bound in prefilter, so local NVMe vs NFS barely moves wall time.
+        # Capture any inherited TMPDIR first (SLURM points this at per-job local
+        # SSD on Great Lakes) before we clear it to use as the search result.
+        INHERITED_TMPDIR="${{TMPDIR:-}}"
+        TMPDIR=""
+        for CAND in {params.scratch_dirs} "${{SLURM_TMPDIR:-}}" "$INHERITED_TMPDIR" /tmp/$USER/mmseqs; do
+            [[ -z "$CAND" ]] && continue
+            CAND=$(eval echo "$CAND")/{wildcards.sample}
+            mkdir -p "$CAND" 2>/dev/null || continue
+            [[ -w "$CAND" ]] || continue
+            FREE_GB=$(df -BG --output=avail "$CAND" 2>/dev/null | tail -1 | tr -dc '0-9')
+            [[ -z "$FREE_GB" ]] && continue
+            if (( FREE_GB >= {params.min_free_gb} )); then TMPDIR="$CAND"; break; fi
+            echo "[tmp] skipping $CAND (only ${{FREE_GB}}G free, need {params.min_free_gb}G)"
+            rmdir "$CAND" 2>/dev/null || true
+        done
+        if [[ -z "$TMPDIR" ]]; then
+            echo "ERROR: no candidate temp dir has {params.min_free_gb}G free" >&2; exit 1
+        fi
+        export TMPDIR
+        # NB: temp is deliberately kept if mmseqs fails. easy-taxonomy resumes
+        # from an existing tmp dir, which matters a lot when a multi-hour job is
+        # killed by a SLURM time limit. It is removed on success (below), so a
+        # leftover dir here is a signal that a run died and is worth a look.
 
-        #mmseqs touchdb {params.unirefDB} # loads  the database into memory, only use in large memory systems / nodes
-        
-        nice -n 15 ionice -c 3 mmseqs \
-            easy-taxonomy \
+        echo "[cfg] host=$(hostname) threads=$THREADS split_mem=${{SPLIT_MEM_GB}}G tmp=$TMPDIR"
+        df -h "$TMPDIR"
+
+        mmseqs easy-taxonomy \
             {input.fwd_reads} {input.rev_reads} \
             {params.unirefDB} \
             ./{params.out_prefix} \
-            $TMPDIR \
-            --lca-mode 3 \
-            --orf-filter 1 \
-            --orf-filter-s 3.5 \
-            -s 4 \
+            "$TMPDIR" \
+            -s {params.sensitivity} \
+            --orf-filter {params.orf_filter} \
+            --orf-filter-s {params.orf_filter_s} \
+            --min-seq-id {params.min_seq_id} \
+            -e {params.evalue} \
+            --max-seqs {params.max_seqs} \
+            --lca-mode {params.lca_mode} \
             --tax-lineage 1 \
-            --threads {threads} \
-            --split-memory-limit $((({resources.mem_mb} * 8/10) / 1024))G \
-            2>&1 | tee -a {log}
+            --threads "$THREADS" \
+            --split-memory-limit "${{SPLIT_MEM_GB}}G" \
+            {params.extra_args}
 
-            #{params.tmp_fwd_reads} {params.tmp_rev_reads} \
-            # --db-load-mode 2 # this loads the database into memory, was an attempt to speed up on Great Lakes but limited memory & scratch space were limiting factors
+        rm -rf "$TMPDIR"
+        echo "[done] $(date -Is) -- temp cleaned"
+        """
 
-        # Prior to clearing temp files, log temp space to see if potential reason for fail
-        printf "\nTemp directory storage available:\n" 2>&1 | tee -a {log}
-        df -h $TMPDIR 2>&1 | tee -a {log}
-        printf "\n\n" 2>&1 | tee -a {log}
+rule uniref100_lengths:
+    # One-time accession -> length table for the mmseqs UniRef100 DB, used for
+    # TPM/RPKM. Index lengths include the null byte + newline, hence -2
+    # (same correction as postgres.Rmd).
+    input:
+        index = config["read_taxonomy"]["db"] + ".index",
+        lookup = config["read_taxonomy"]["db"] + ".lookup"
+    output: config["read_taxonomy"]["db"] + "_lengths.parquet"
+    conda: "config/conda_yaml/duckdb.yaml"
+    params:
+        tmpdir = "tmp/duckdb_uniref100_lengths"
+    log: "logs/uniref100_lengths/uniref100_lengths.log"
+    benchmark: "benchmarks/uniref100_lengths/uniref100_lengths.txt"
+    threads: 16
+    resources: mem_mb = 64000, time_min = 240
+    shell:
+        """
+        exec > >(tee {log}) 2>&1
+        set -euo pipefail
+        mkdir -p {params.tmpdir}
 
-        #rm -r {params.tmp_fwd_reads} {params.tmp_rev_reads} $TMPDIR 2>&1 | tee -a {log}
-        rm -r $TMPDIR 2>&1 | tee -a {log}
-        printf "Done, and deleted temp dir" 2>&1 | tee -a {log}
+        duckdb -c "
+        SET threads = {threads};
+        SET memory_limit = '$(( {resources.mem_mb} * 8 / 10 ))MB';
+        SET temp_directory = '{params.tmpdir}';
+        SET preserve_insertion_order = false;
+        COPY (
+            SELECT l.target, (i.len - 2)::INTEGER AS length
+            FROM read_csv('{input.index}', header = false, delim = '\\t',
+                    columns = {{'id': 'BIGINT', 'offset': 'BIGINT', 'len': 'BIGINT'}}) i
+            JOIN read_csv('{input.lookup}', header = false, delim = '\\t', quote = '', escape = '',
+                    columns = {{'id': 'BIGINT', 'target': 'VARCHAR', 'extra': 'BIGINT'}}) l
+            USING (id)
+        ) TO '{output}' (FORMAT parquet, COMPRESSION zstd);
+        SELECT count(*) AS n_rows FROM read_parquet('{output}');
+        "
+
+        rm -rf {params.tmpdir}
+        """
+
+rule reads_uniref_tpm:
+    # TPM/RPKM per UniRef100 from the read tophit_report (mibios FUNC_ABUND_TPM).
+    # _tophit_report is an undeclared side output of reads_unirefLCA_mmseqs, so
+    # depend on the declared _report and read the tophit file via params.
+    input:
+        report = "data/omics/{sample_type}/{sample}/{sample}_report",
+        lengths = config["read_taxonomy"]["db"] + "_lengths.parquet",
+        script = "<code>/uniref_tophit_tpm.sh"
+    output: "data/omics/{sample_type}/{sample}/{sample}_tophit_TPM.tsv"
+    conda: "config/conda_yaml/duckdb.yaml"
+    params:
+        tophit = "data/omics/{sample_type}/{sample}/{sample}_tophit_report"
+    log: "logs/reads_uniref_tpm/{sample_type}-{sample}.log"
+    benchmark: "benchmarks/reads_uniref_tpm/{sample_type}-{sample}.txt"
+    threads: 8
+    resources: mem_mb = 4000, time_min = 60
+    shell:
+        """
+        {input.script} {params.tophit} {input.lengths} {wildcards.sample} {output} \
+            {threads} {resources.mem_mb} > {log} 2>&1
         """
 
 rule add_lineage_to_unirefLCAtax:
@@ -5315,6 +5397,26 @@ rule reads_unirefLCA_mmseqs_metaT:
         #rm -r {params.tmp_fwd_reads} {params.tmp_rev_reads} $TMPDIR 2>&1 | tee -a {log}
         rm -r $TMPDIR 2>&1 | tee -a {log}
         printf "Done, and deleted temp dir" 2>&1 | tee -a {log}
+        """
+
+rule reads_uniref_tpm_metaT:
+    # Same as reads_uniref_tpm, for the non-deduplicated metaT read mapping
+    input:
+        report = "data/omics/{sample_type}/{sample}/uniref_readmap_noDedup/{sample}_report",
+        lengths = config["read_taxonomy"]["db"] + "_lengths.parquet",
+        script = "<code>/uniref_tophit_tpm.sh"
+    output: "data/omics/{sample_type}/{sample}/uniref_readmap_noDedup/{sample}_tophit_TPM.tsv"
+    conda: "config/conda_yaml/duckdb.yaml"
+    params:
+        tophit = "data/omics/{sample_type}/{sample}/uniref_readmap_noDedup/{sample}_tophit_report"
+    log: "logs/reads_uniref_tpm_metaT/{sample_type}-{sample}.log"
+    benchmark: "benchmarks/reads_uniref_tpm_metaT/{sample_type}-{sample}.txt"
+    threads: 8
+    resources: mem_mb = 4000, time_min = 60
+    shell:
+        """
+        {input.script} {params.tophit} {input.lengths} {wildcards.sample} {output} \
+            {threads} {resources.mem_mb} > {log} 2>&1
         """
 
 rule add_lineage_to_unirefLCAtax_metaT:
