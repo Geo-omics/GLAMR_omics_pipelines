@@ -2403,12 +2403,16 @@ rule contig_gtdbLCA_mmseqs:
     input:
         contigs = "data/omics/{sample_type}/{sample}/assembly/{assembly}/final.contigs.renamed.fa"
     output:
-        report = "data/omics/{sample_type}/{sample}/assembly/{assembly}_annotations/GTDB226_contigLCA/{sample}_contig_report",
-        lca = "data/omics/{sample_type}/{sample}/assembly/{assembly}_annotations/GTDB226_contigLCA/{sample}_contig_lca.tsv"
+        report = "data/omics/{sample_type}/{sample}/assembly/{assembly}_annotations/GTDB232_contigLCA/{sample}_contig_report",
+        lca = "data/omics/{sample_type}/{sample}/assembly/{assembly}_annotations/GTDB232_contigLCA/{sample}_contig_lca.tsv"
     conda:  "config/conda_yaml/mmseqs.yaml"
     params:
-        unirefDB = "data/reference/mmseqs2_GTDB226/gtdb",
-        out_prefix = "data/omics/{sample_type}/{sample}/assembly/{assembly}_annotations/GTDB226_contigLCA/{sample}_contig",
+        # GTDB r232 (R11-RS232, released 2026-04-15): 199,923 species clusters, 255 GB on disk.
+        # Switched from r226 (143,614 clusters) on 2026-12-16. The output dir carries the release
+        # number, so r226 results under GTDB226_contigLCA/ are kept rather than silently mixed in.
+        # NB: the param name is a leftover from the UniRef rule this was copied from; it is GTDB.
+        unirefDB = "data/reference/mmseqs2_GTDB232/mmseqs2_GTDB232",
+        out_prefix = "data/omics/{sample_type}/{sample}/assembly/{assembly}_annotations/GTDB232_contigLCA/{sample}_contig",
         tmp_dir = "/home/kiledal/scratch_gdick1/mmseqs/{sample}/tmp",
         tmp_fwd_reads = "/old-geomicro/kiledal-extra/mmseqs_tmp/{sample}/{sample}__fwd.fastq.gz",
         tmp_rev_reads = "/old-geomicro/kiledal-extra/mmseqs_tmp/{sample}/{sample}__rev.fastq.gz"
@@ -2436,6 +2440,7 @@ rule contig_gtdbLCA_mmseqs:
 
         #mmseqs touchdb {params.unirefDB} # loads the database into memory, only use in large memory systems / nodes
 
+        # Sensitivity lowered 2026-12-16 (was -s 4 / --orf-filter-s 3.5)
         mmseqs \
             easy-taxonomy \
             {input.contigs} \
@@ -2444,8 +2449,8 @@ rule contig_gtdbLCA_mmseqs:
             $TMPDIR \
             --lca-mode 3 \
             --orf-filter 1 \
-            --orf-filter-s 3.5 \
-            -s 4 \
+            --orf-filter-s 2.0 \
+            -s 3.0 \
             --tax-lineage 1 \
             --threads {threads} \
             --split-memory-limit $(echo "scale=0;({resources.mem_mb}*0.8)/1024" | bc)G \

@@ -3,4 +3,4 @@ channels:
   - conda-forge  
   - defaults
 dependencies:
-  - mmseqs2=18.8cc5c
+  - mmseqs2=20.ae60e
