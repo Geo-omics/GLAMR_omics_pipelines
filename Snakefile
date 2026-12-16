@@ -3538,7 +3538,15 @@ rule GTDB_to_NCBI:
         input_bin_dir = "data/projects/{project}/{sample_type}/{sample}/bins/bins_for_drep",
         no_bins_marker = "data/projects/{project}/{sample_type}/{sample}/bins/.no_qualifying_bins"
     output: "data/projects/{project}/{sample_type}/{sample}/bins/GTDB_r232/gtdb_to_ncbi_taxonmy.tsv"
-    conda: "config/conda_yaml/gtdbtk.yaml"
+    # Moved off gtdbtk.yaml (2.1.1) to 2.9.0 on 2026-12-16, together with rule GTDB_r232.
+    # code/GTDBtk_scripts/gtdb_to_ncbi_majority_vote.py does `from gtdbtk.config.output import ...`,
+    # so the output paths it looks for come from whatever gtdbtk is installed in THIS env, while the
+    # files it reads were written by rule GTDB_r232. Keeping 2.1.1 here while that rule moved to
+    # 2.9.0 would mean parsing 2.9.0 output with 2.1.1's path constants. 2.9.0 also fixed
+    # gtdb_to_ncbi_majority_vote for gPlace (it failed at startup in 2.8.0).
+    # The vendored script needs no edit: it prefers the full bac120 classify tree when present and
+    # only falls back to backbone + class-level trees otherwise, and 2.9.0 always writes the full tree.
+    conda: "config/conda_yaml/gtdbtk_2.9.0.yaml"
     benchmark: "benchmarks/GTDB_to_NCBI/{sample_type}-{project}__{sample}.txt"
     log: "logs/GTDB_to_NCBI/{sample_type}-{project}__{sample}.log"
     resources: mem_mb=4000, time_min=240
@@ -3599,12 +3607,14 @@ rule GTDB_r232:
     params:
         input_bin_dir = "data/projects/{project}/{sample_type}/{sample}/bins/bins_for_drep",
         out_dir = "data/projects/{project}/{sample_type}/{sample}/bins/GTDB_r232",
-        pplacer_cpus = 1,
+        # Memory ceiling for gPlace (2.9.0+). Left well under resources.mem_mb so the rest of
+        # classify_wf (prodigal, skani, pydot) still has room. See the note above the command.
+        gplace_max_memory = "100G",
         refs = "data/reference/GTDBtk/release232",
         no_bins_marker = "data/projects/{project}/{sample_type}/{sample}/bins/.no_qualifying_bins"
     output:
         done = touch("data/projects/{project}/{sample_type}/{sample}/bins/.done_GTDB_r232")
-    conda: "config/conda_yaml/gtdbtk_2.7.2.yaml"
+    conda: "config/conda_yaml/gtdbtk_2.9.0.yaml"
     benchmark: "benchmarks/GTDB/{sample_type}-{project}__{sample}_database-r232.txt"
     log: "logs/GTDB/{sample_type}-{project}__{sample}_database-r232.log"
     threads: 16
@@ -3619,13 +3629,35 @@ rule GTDB_r232:
             exit 0
         fi
 
+        # Bumped 2.7.2 -> 2.9.0 on 2026-12-16 (Anders). Same R232 reference package, no re-download.
+        #
+        # --gplace_cpus replaces --pplacer_cpus: 2.9.0 places genomes with gPlace instead of
+        # pplacer + guppy. 2.9.0 still ACCEPTS --pplacer_cpus (read as --gplace_cpus with a warning)
+        # but it is deprecated and goes away next release, so use the new name.
+        #
+        # The old value was 1, because pplacer's memory scaled with its thread count. gPlace bounds
+        # memory with --gplace_max_memory instead, and 2.9.0 removed the 64-CPU placement cap, so
+        # placement can now have all the threads.
+        #
+        # --gplace_max_memory is NOT optional here: 2.9.0 dropped divide-and-conquer and places
+        # bacteria in the full reference tree, which untiled needs ~310 GiB -- more than twice this
+        # rule's 150 GB reservation and more than Huron has. Given a ceiling, gPlace tiles the tree
+        # and gets identical results; upstream measured 1,000 bacterial genomes placed in 9 tiles
+        # under a 50G ceiling with a peak below 42 GiB and no slowdown. GLAMR classifies ~5-20 bins
+        # per sample, so tiling costs little.
+        #
+        # NB: bacterial calls can differ from 2.7.2 because full-tree placement replaces
+        # divide-and-conquer (equivalent to the old --full_tree). r232 classifications made before
+        # and after this date are mixed provenance.
+        #
         # R232's reference package is the pre-sketched skani "split" package;
         gtdbtk classify_wf \
             --extension fa \
             --genome_dir {params.input_bin_dir} \
             --out_dir {params.out_dir} \
             --cpus {threads} \
-            --pplacer_cpus {params.pplacer_cpus}
+            --gplace_cpus {threads} \
+            --gplace_max_memory {params.gplace_max_memory}
         """
 
 

@@ -1,0 +1,19 @@
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  # GTDB-Tk 2.9.0 (released 2026-12-03). Uses the SAME R232 reference package as 2.7.x/2.8.x, so
+  # data/reference/GTDBtk/release232 needs no re-download.
+  #
+  # The headline change is placement software: gPlace replaces pplacer + guppy, and the
+  # divide-and-conquer approach (backbone tree, then class-level trees) is GONE -- bacterial genomes
+  # are placed directly in the full bacterial reference tree. Upstream notes that bacterial
+  # classifications can therefore differ from 2.8.x, matching what `--full_tree` gave in earlier
+  # versions. Treat r232 calls made before and after this upgrade as mixed provenance.
+  #
+  # MEMORY: by default gPlace places bacteria untiled, needing ~310 GiB (2.8.x needed ~140 GiB).
+  # rule GTDB_r232 therefore passes --gplace_max_memory; see the note there.
+  #
+  # Requires Python >= 3.12 (gPlace). gtdb-gplace is pulled in automatically by the bioconda package.
+  - gtdbtk=2.9.0
