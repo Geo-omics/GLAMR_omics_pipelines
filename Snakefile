@@ -365,6 +365,40 @@ def get_raw_reads_files(wc, format=False):
     else:
         return ret
 
+
+def is_single_end(sample_type, sample):
+    """
+    True if a sample's raw reads are single-end: raw_single_reads exists (and
+    paired raw reads don't), or runinfo.json says SINGLE.
+
+    Only looks at files, without triggering the get_runinfo checkpoint, so
+    paired samples' DAGs are unchanged. A single-end sample with neither file
+    is treated as paired, so download it (raw_single_reads.fastq.gz) first.
+    """
+    reads_dir = Path(f"data/omics/{sample_type}/{sample}/reads")
+    if (reads_dir / "raw_single_reads.fastq.gz").exists() \
+            and not (reads_dir / "raw_fwd_reads.fastq.gz").exists():
+        return True
+    runinfo = reads_dir / "runinfo.json"
+    if runinfo.exists():
+        return parse_runinfo(runinfo, "library_layout") == "SINGLE"
+    return False
+
+
+def single_end_gate(wc):
+    """
+    Input function for single-end rules whose output has the same name as their
+    paired twin's (assembly, sylph profiles, etc.). Each pair has a ruleorder
+    putting the single-end rule first. For single-end samples this returns
+    nothing extra, so the single-end rule is used. For all other samples it
+    returns a file no rule makes, so Snakemake drops the single-end rule and
+    falls back to the paired one.
+    """
+    sample_type = wc.get("sample_type", "metatranscriptomes")
+    if is_single_end(sample_type, wc.sample):
+        return []
+    return f"data/omics/{sample_type}/{wc.sample}/reads/.not_single_end"
+
 rule raw_reads_stats:
     """
     A stand-in rule, is mostly here to define the name of the stats file.
@@ -482,6 +516,44 @@ rule clumpify:
         rm {input.fwd_reads} {input.rev_reads}
         mv {params.clumped_fwd_reads} {input.fwd_reads}
         mv {params.clumped_rev_reads} {input.rev_reads}
+        """
+
+# Single-end rules (`*_single`) mirror their paired twins for samples whose
+# raw reads are single-end (raw_single_reads.fastq.gz, e.g. older public SRA
+# metaT). Settings match the twin apart from the read arguments, and read files
+# use `single` where the twin uses `fwd`/`rev`. Where the output name is shared
+# with the twin, single_end_gate + ruleorder pick the right rule per sample.
+rule clumpify_single:
+    input:
+        reads = "data/omics/{sample_type}/{sample}/reads/raw_single_reads.fastq.gz"
+    output:
+        done = touch("data/omics/{sample_type}/{sample}/reads/done_single.touch")
+    params:
+        clumped_reads = "data/omics/{sample_type}/{sample}/reads/clumped_raw_single_reads.fastq.gz",
+    conda: "config/conda_yaml/main.yaml"
+    benchmark:
+        "benchmarks/clumpify_single/{sample_type}-{sample}.txt"
+    log: "logs/clumpify_single/{sample_type}-{sample}_initial.log"
+    threads: 16
+    resources: time_min=2880, mem_mb = lambda wildcards, attempt: attempt * 175000  # standard
+    shell:
+        """
+        set -o pipefail # should be set by snakemake already
+
+        #BBtools use more memory than given, reduce amount given by 20% to stay within job specs.
+        bbmap_mem=$(echo "scale=-1; ({resources.mem_mb}*0.8)/1" | bc)
+
+        clumpify.sh \
+            -Xmx${{bbmap_mem}}m -eoom \
+            in={input.reads} \
+            out={params.clumped_reads} \
+            groups=auto \
+            zl=9 pigz \
+            t={threads} \
+            2>&1 | tee {log}
+
+        rm {input.reads}
+        mv {params.clumped_reads} {input.reads}
         """
 
 
@@ -637,6 +709,90 @@ rule fastp_no_dedup:
             --low_complexity_filter --complexity_threshold 7 \
             --detect_adapter_for_pe \
             --correction \
+            --cut_front \
+            --cut_tail \
+            --cut_window_size=4 \
+            --cut_mean_quality 20 \
+            --overrepresentation_analysis 2>&1 | tee -a {log}
+        """
+
+# Single-end twins of fastp and fastp_no_dedup. --detect_adapter_for_pe and
+# --correction (overlap-based) only apply to pairs, so they're left out; fastp
+# auto-detects adapters in single-end mode by default.
+rule fastp_single:
+    input:
+        reads = "data/omics/{sample_type}/{sample}/reads/raw_single_reads.fastq.gz",
+        clumped = "data/omics/{sample_type}/{sample}/reads/done_single.touch"
+    output:
+        tmp_reads = temp("data/omics/{sample_type}/{sample}/reads/temp_fastp_single_reads.fastq.gz"),
+        reads = temp("data/omics/{sample_type}/{sample}/reads/fastp_single_reads.fastq.gz"),
+        html_dedup = "data/omics/{sample_type}/{sample}/reads/qc/fastp_single_dedup.html",
+        json_dedup = "data/omics/{sample_type}/{sample}/reads/qc/fastp_single_dedup.json",
+        html = "data/omics/{sample_type}/{sample}/reads/qc/fastp_single.html",
+        json = "data/omics/{sample_type}/{sample}/reads/qc/fastp_single.json"
+    conda: "config/conda_yaml/fastp.yaml"
+    benchmark:
+        "benchmarks/fastp_single/{sample_type}-{sample}.txt"
+    log: "logs/fastp_single/{sample_type}-{sample}_fastp.log"
+    threads: 16
+    resources: mem_mb = lambda wildcards, attempt: attempt * 60000,
+        time_min=2880
+    shell:
+        """
+        # First deduplicate
+        fastp \
+            -i {input.reads} \
+            -o {output.tmp_reads} \
+            -h {output.html_dedup} -j {output.json_dedup} \
+            --thread {threads} \
+            -z 3 \
+            --dedup \
+            --dup_calc_accuracy 6 2>&1 | tee {log}
+
+        # Then trim and remove adapters
+        fastp \
+            -i {output.tmp_reads} \
+            -o {output.reads} \
+            -h {output.html} -j {output.json} \
+            --thread {threads} \
+            -z 9 \
+            --length_required 50 \
+            --n_base_limit 5 \
+            --low_complexity_filter --complexity_threshold 7 \
+            --cut_front \
+            --cut_tail \
+            --cut_window_size=4 \
+            --cut_mean_quality 20 \
+            --overrepresentation_analysis 2>&1 | tee -a {log}
+        """
+
+rule fastp_no_dedup_single:
+    input:
+        reads = "data/omics/{sample_type}/{sample}/reads/raw_single_reads.fastq.gz",
+        clumped = "data/omics/{sample_type}/{sample}/reads/done_single.touch"
+    output:
+        reads = temp("data/omics/{sample_type}/{sample}/reads/fastp_no_dedup_single_reads.fastq.gz"),
+        html = "data/omics/{sample_type}/{sample}/reads/qc/fastp_no_dedup_single.html",
+        json = "data/omics/{sample_type}/{sample}/reads/qc/fastp_no_dedup_single.json"
+    conda: "config/conda_yaml/fastp.yaml"
+    benchmark:
+        "benchmarks/fastp_no_dedup_single/{sample_type}-{sample}.txt"
+    log: "logs/fastp_no_dedup_single/{sample_type}-{sample}_fastp.log"
+    threads: 16
+    resources: mem_mb = lambda wildcards, attempt: attempt * 60000,
+        time_min=2880
+    shell:
+        """
+        # Filter, trim, and remove adapters
+        fastp \
+            -i {input.reads} \
+            -o {output.reads} \
+            -h {output.html} -j {output.json} \
+            --thread {threads} \
+            -z 9 \
+            --length_required 50 \
+            --n_base_limit 5 \
+            --low_complexity_filter --complexity_threshold 7 \
             --cut_front \
             --cut_tail \
             --cut_window_size=4 \
@@ -962,6 +1118,119 @@ rule ribodetector:
             # --chunk_size 256 \
         """
 
+# Single-end twins of remove_contaminants_fastp(_no_dedup) and ribodetector
+rule remove_contaminants_fastp_single:
+    input:
+        dedup_reads = rules.fastp_single.output.reads,
+        human_genome = ancient(rules.get_contaminants.output.human_genome),
+        spike_ins = ancient(rules.get_contaminants.output.spike_ins),
+        bbmap_index = ancient("data/reference/contaminants/ref")
+    output:
+        phix_rm = temp("data/omics/{sample_type}/{sample}/reads/phix_single_reads_fastp.fastq.gz"),
+        decon = "data/omics/{sample_type}/{sample}/reads/decon_single_reads_fastp.fastq.gz"
+    params:
+        bbmap_index_path = "data/reference/contaminants"
+    conda: "config/conda_yaml/main.yaml"
+    log: "logs/remove_contaminants_fastp_single/{sample_type}-{sample}.log"
+    benchmark:
+        "benchmarks/remove_contaminants_fastp_single/{sample_type}-{sample}.txt"
+    threads: 24
+    resources: mem_mb = lambda wildcards, attempt: attempt * 120000, time_min = 2880
+    shell:
+        """
+        bbmap_mem=$(echo "scale=-1; ({resources.mem_mb}*0.8)/1" | bc)
+
+        echo "Job memory= {resources.mem_mb}, bbmap allocated memory=$bbmap_mem because it is greedy"
+
+        bbduk.sh \
+            -Xmx${{bbmap_mem}}m -eoom \
+            in={input.dedup_reads} \
+            outu={output.phix_rm} \
+            t={threads} k=31 hdist=1 \
+            ref={input.spike_ins} \
+            path={params.bbmap_index_path} \
+            2>&1 | tee -a {log}
+
+        echo "\n\n***doing remove contaminants***\n\n" >> {log}
+        bbmap.sh \
+            -Xmx${{bbmap_mem}}m -eoom \
+            in={output.phix_rm} \
+            outu={output.decon} \
+            t={threads} fast=t \
+            ref={input.human_genome} \
+            path={params.bbmap_index_path} \
+            2>&1 | tee -a {log}
+        """
+
+rule remove_contaminants_fastp_no_dedup_single:
+    input:
+        dedup_reads = rules.fastp_no_dedup_single.output.reads,
+        human_genome = ancient(rules.get_contaminants.output.human_genome),
+        spike_ins = ancient(rules.get_contaminants.output.spike_ins),
+        bbmap_index = ancient("data/reference/contaminants/ref")
+    output:
+        phix_rm = temp("data/omics/{sample_type}/{sample}/reads/phix_single_reads_fastp_no_dedup.fastq.gz"),
+        decon = "data/omics/{sample_type}/{sample}/reads/noDedup_decon_single_reads_fastp.fastq.gz"
+    params:
+        bbmap_index_path = "data/reference/contaminants"
+    conda: "config/conda_yaml/main.yaml"
+    log: "logs/remove_contaminants_fastp_no_dedup_single/{sample_type}-{sample}.log"
+    benchmark:
+        "benchmarks/remove_contaminants_fastp_no_dedup_single/{sample_type}-{sample}.txt"
+    threads: 24
+    resources: mem_mb = lambda wildcards, attempt: attempt * 120000, time_min = 2880
+    shell:
+        """
+        bbmap_mem=$(echo "scale=-1; ({resources.mem_mb}*0.8)/1" | bc)
+
+        echo "Job memory= {resources.mem_mb}, bbmap allocated memory=$bbmap_mem because it is greedy"
+
+        bbduk.sh \
+            -Xmx${{bbmap_mem}}m -eoom \
+            in={input.dedup_reads} \
+            outu={output.phix_rm} \
+            t={threads} k=31 hdist=1 \
+            ref={input.spike_ins} \
+            path={params.bbmap_index_path} \
+            2>&1 | tee -a {log}
+
+        echo "\n\n***doing remove contaminants***\n\n" >> {log}
+        bbmap.sh \
+            -Xmx${{bbmap_mem}}m -eoom \
+            in={output.phix_rm} \
+            outu={output.decon} \
+            t={threads} fast=t \
+            ref={input.human_genome} \
+            path={params.bbmap_index_path} \
+            2>&1 | tee -a {log}
+        """
+
+rule ribodetector_single:
+    input:
+        decon = "data/omics/{sample_type}/{sample}/reads/noDedup_decon_single_reads_fastp.fastq.gz"
+    output:
+        ribo_removed = "data/omics/{sample_type}/{sample}/reads/ribodeplete_noDedup_decon_single_reads_fastp.fastq.gz",
+        ribo = "data/omics/{sample_type}/{sample}/reads/ribo_only_single_reads_fastp.fastq.gz"
+    conda: "config/conda_yaml/ribodetector.yaml"
+    log: "logs/ribodetector_single/{sample_type}-{sample}.log"
+    benchmark:
+        "benchmarks/ribodetector_single/{sample_type}-{sample}.txt"
+    threads: 24
+    resources: mem_mb = 120000, time_min = 2880, gpu_mem_gb = 22, partition = "gpu", gpu = 1
+    priority: 2
+    shell:
+        """
+        ribodetector \
+            -t {threads} \
+            -i {input.decon} \
+            -m {resources.gpu_mem_gb} \
+            -l 150 \
+            -e rrna \
+            --chunk_size 256 \
+            -r {output.ribo} \
+            -o {output.ribo_removed}
+        """
+
 rule make_read_blastdb:
     input: 
         decon_fwd = "data/omics/metagenomes/{sample}/reads/decon_fwd_reads_fastp.fastq.gz",
@@ -1106,6 +1375,25 @@ rule seqkit_stats_metaT:
         touch("data/omics/metatranscriptomes/{sample}/reads/read_stats/.metaT_done")
     localrule: True
 
+# Single-end twin of seqkit_stats_metaT (same .metaT_done target)
+rule seqkit_stats_metaT_single:
+    input:
+        single_end = single_end_gate,
+        stats = expand("data/omics/metatranscriptomes/{sample}/reads/read_stats/{reads}.txt",
+            reads = ["raw_single_reads",
+                     "fastp_single_reads",
+                     "decon_single_reads_fastp",
+                     "fastp_no_dedup_single_reads",
+                     "noDedup_decon_single_reads_fastp",
+                     "ribodeplete_noDedup_decon_single_reads_fastp",
+                     "ribo_only_single_reads_fastp"],
+            allow_missing = True)
+    output:
+        touch("data/omics/metatranscriptomes/{sample}/reads/read_stats/.metaT_done")
+    localrule: True
+
+ruleorder: seqkit_stats_metaT_single > seqkit_stats_metaT
+
 rule assemble_metaspades:
     input:
         fwd_reads = rules.bbnorm.output.fwd_norm,
@@ -1215,6 +1503,34 @@ rule assemble_RNAspades:
             -2 {input.rev_reads} \
             -o {params.assembly_dir} 2>&1 | tee {log}
         """
+
+# Single-end twin of assemble_RNAspades (same transcripts.fasta, so
+# rename_RNAspades_contigs and everything after it are shared)
+rule assemble_RNAspades_single:
+    input:
+        single_end = single_end_gate,
+        reads = rules.ribodetector_single.output.ribo_removed
+    output:
+        contigs = "data/omics/{sample_type}/{sample}/assembly/RNAspades/transcripts.fasta"
+    params:
+        assembly_dir = "data/omics/{sample_type}/{sample}/assembly/RNAspades"
+    conda: "config/conda_yaml/spades4.yaml"
+    log: "logs/assembly/RNAspades/{sample_type}_{sample}.log"
+    benchmark: "benchmarks/RNAspades/{sample_type}_{sample}.txt"
+    threads: 64  # 24/24/36/64
+    resources: time_min=20000, mem_mb = 500000
+    shell:
+        """
+        export OMP_NUM_THREADS={threads}
+
+        rnaspades.py \
+            -t {threads} \
+            --memory $(({resources.mem_mb}/1024)) \
+            -s {input.reads} \
+            -o {params.assembly_dir} 2>&1 | tee {log}
+        """
+
+ruleorder: assemble_RNAspades_single > assemble_RNAspades
 
 rule assemble_biosyntheticSPAdes_100x:
     input:
@@ -1636,6 +1952,35 @@ rule calc_gene_abundance_metaT:
     
 ruleorder: calc_gene_abundance_metaT > calc_gene_abundance
 
+# Single-end twin of calc_gene_abundance_metaT (pairlen only applies to pairs,
+# so it's dropped)
+rule calc_gene_abundance_metaT_single:
+    input:
+        single_end = single_end_gate,
+        genes = "data/omics/metatranscriptomes/{sample}/genes/{sample}_GENES.fna",
+        proteins = "data/omics/metatranscriptomes/{sample}/proteins/{sample}_PROTEINS.faa",
+        assembly = "data/omics/metatranscriptomes/{sample}/assembly/RNAspades/contigs.renamed.fasta",
+        reads = "data/omics/metatranscriptomes/{sample}/reads/noDedup_decon_single_reads_fastp.fastq.gz"
+    output:
+        reads_vs_genes_rpkm = "data/omics/metatranscriptomes/{sample}/genes/{sample}_READSvsGENES.rpkm",
+        reads_vs_contigs_rpkm = "data/omics/metatranscriptomes/{sample}/assembly/{sample}_READSvsCONTIGS.rpkm",
+        reads_vs_assembly_sam_gz = temp("data/omics/metatranscriptomes/{sample}/assembly/{sample}_READSvsCONTIGS.sam.gz") # nothing downstream uses it
+    params:
+        reads_vs_assembly_sam = "data/omics/metatranscriptomes/{sample}/assembly/{sample}_READSvsCONTIGS.sam"
+    conda: "config/conda_yaml/main.yaml"
+    log: "logs/calc_gene_abundance_metaT/{sample}.log"
+    benchmark: "benchmarks/calc_gene_abundance_metaT/{sample}.txt"
+    threads: 24
+    resources: mem_mb = lambda wildcards, attempt: attempt * 64000, time_min = 2880
+    shell:
+        """
+        bbmap.sh t={threads} ambig=random cigar=f maxindel=100 minid=0.999 idtag=t printunmappedcount=t overwrite=t in={input.reads} path=$(dirname {input.genes}) ref={input.genes} rpkm={output.reads_vs_genes_rpkm} 2>&1 | tee -a {log}
+        bbmap.sh t={threads} ambig=random cigar=f maxindel=100 minid=0.999 idtag=t printunmappedcount=t overwrite=t in={input.reads} path=$(dirname {input.assembly}) ref={input.assembly} rpkm={output.reads_vs_contigs_rpkm} 32bit=t outm={params.reads_vs_assembly_sam} 2>&1 | tee -a {log}
+        pigz -9 -p {threads} {params.reads_vs_assembly_sam}
+        """
+
+ruleorder: calc_gene_abundance_metaT_single > calc_gene_abundance_metaT > calc_gene_abundance
+
 # rule download_uniref:
 #     output: 
 #         uniref100="data/reference/uniref/uniref100.fasta.gz"
@@ -1795,6 +2140,44 @@ rule contig_abund_metaT:
 
         rm -r $TMPDIR $fwd_reads $rev_reads 
         """
+
+# Single-end twin of contig_abund_metaT (coverm --single)
+rule contig_abund_metaT_single:
+    input:
+        single_end = single_end_gate,
+        contigs = "data/omics/metatranscriptomes/{sample}/assembly/RNAspades/contigs.renamed.fasta",
+        reads = "data/omics/metatranscriptomes/{sample}/reads/noDedup_decon_single_reads_fastp.fastq.gz"
+    output:
+        coverage_full = "data/omics/metatranscriptomes/{sample}/assembly/RNAspades/{sample}_contig_abund.tsv"
+    params:
+        tmpdir = "tmp/coverm_contig_abund/{sample}"
+    conda: "config/conda_yaml/coverm.yaml"
+    log: "logs/contig_abund_metaT/{sample}.log"
+    benchmark: "benchmarks/contig_abund_metaT/{sample}.txt"
+    threads: 24
+    resources: mem_mb=120000, time_min=2880  # standard assemblies
+    shell:
+        """
+        export TMPDIR={params.tmpdir}
+        [[ "${{HOSTNAME}}" == "cayman" || "${{HOSTNAME}}" == "vondamm" ]] && export TMPDIR=/scratch/$USER/coverm_contig_abund/{wildcards.sample}
+        mkdir -p $TMPDIR
+
+        # Link reads w/ naming convention prefered by coverM
+        reads=$(dirname {input.reads})/{wildcards.sample}.fq.gz
+        ln {input.reads} $reads
+
+        coverm contig \
+            --single $reads \
+            -r {input.contigs} \
+            -t {threads} \
+            -m mean trimmed_mean covered_bases variance length count reads_per_base rpkm tpm \
+            --output-format sparse \
+            --output-file {output.coverage_full} 2>&1 | tee {log}
+
+        rm -r $TMPDIR $reads
+        """
+
+ruleorder: contig_abund_metaT_single > contig_abund_metaT
 
 
 # Inspect Kraken2 databases, nescessary to produce nicely formatted taxonomy files for downstream analysis
@@ -5308,6 +5691,65 @@ rule reads_unirefLCA_mmseqs_metaT:
         printf "Done, and deleted temp dir" 2>&1 | tee -a {log}
         """
 
+# Single-end twin of reads_unirefLCA_mmseqs_metaT (easy-taxonomy treats the
+# fwd/rev files as separate queries anyway, so this just passes one file)
+rule reads_unirefLCA_mmseqs_metaT_single:
+    input:
+        single_end = single_end_gate,
+        reads = "data/omics/{sample_type}/{sample}/reads/noDedup_decon_single_reads_fastp.fastq.gz"
+    output:
+        report = "data/omics/{sample_type}/{sample}/uniref_readmap_noDedup/{sample}_report"
+    conda:  "config/conda_yaml/mmseqs.yaml"
+    params:
+        unirefDB = "data/reference/mmseqs2/uniref100",
+        out_prefix = "data/omics/{sample_type}/{sample}/uniref_readmap_noDedup/{sample}",
+        tmp_dir = "/home/kiledal/scratch_gdick1/mmseqs/{sample}/tmp",
+    benchmark: "benchmarks/reads_unirefLCA_mmseqs/{sample_type}-{sample}.txt"
+    log: "logs/reads_unirefLCA_mmseqs/{sample_type}-{sample}.log"
+    threads: 32
+    resources:
+        mem_mb = 160000, time_min=20000
+    shell:
+        """
+        export TMPDIR={params.tmp_dir}
+
+        # Different tmp dir if running on lab servers
+        [[ "${{HOSTNAME}}" == "cayman" || "${{HOSTNAME}}" == "vondamm" ]] && export TMPDIR=/scratch/$USER/mmseqs2/{wildcards.sample}
+
+        mkdir -p $TMPDIR
+        mkdir $(basename {params.out_prefix})
+
+        # Log how much temp space is available, can cause job to fail
+        printf "\nTemp directory storage available:\n" 2>&1 | tee {log}
+        df -h $TMPDIR 2>&1 | tee -a {log}
+        printf "\n\n" 2>&1 | tee -a {log}
+
+        mmseqs \
+            easy-taxonomy \
+            {input.reads} \
+            {params.unirefDB} \
+            ./{params.out_prefix} \
+            $TMPDIR \
+            --lca-mode 3 \
+            --orf-filter 1 \
+            --orf-filter-s 3.5 \
+            -s 4 \
+            --tax-lineage 1 \
+            --threads {threads} \
+            --split-memory-limit 300G \
+            2>&1 | tee -a {log}
+
+        # Prior to clearing temp files, log temp space to see if potential reason for fail
+        printf "\nTemp directory storage available:\n" 2>&1 | tee -a {log}
+        df -h $TMPDIR 2>&1 | tee -a {log}
+        printf "\n\n" 2>&1 | tee -a {log}
+
+        rm -r $TMPDIR 2>&1 | tee -a {log}
+        printf "Done, and deleted temp dir" 2>&1 | tee -a {log}
+        """
+
+ruleorder: reads_unirefLCA_mmseqs_metaT_single > reads_unirefLCA_mmseqs_metaT
+
 rule add_lineage_to_unirefLCAtax_metaT:
     input:
         db = ancient("data/reference/ncbi_tax"),
@@ -5695,6 +6137,89 @@ rule sylph_ribodeplete:
 
         echo "Finished sylph for {wildcards.sample}" >&2
         """
+
+# Single-end twins of sylph and sylph_ribodeplete (same profile names)
+rule sylph_single:
+    input:
+        single_end = single_end_gate,
+        reads = "data/omics/{sample_type}/{sample}/reads/decon_single_reads_fastp.fastq.gz",
+        db = "data/reference/sylph/{database}.syldb"
+    output:
+        profile = "data/omics/{sample_type}/{sample}/sylph/profile-{database}.tsv"
+    params:
+        mpa_prefix = "data/omics/{sample_type}/{sample}/sylph/"
+    conda: "config/conda_yaml/sylph.yaml"
+    benchmark: "benchmarks/sylph/{sample_type}-{sample}__{database}.txt"
+    log: "logs/sylph/{sample_type}_{sample}__{database}.log"
+    threads: 30
+    resources: mem_mb=50000, time_min=1440, mem_gb = 40
+    shell:
+        """
+        # Record metadata to the log file
+        exec 2> {log}               # Redirect all stderr for this block to the log
+        echo "Starting sylph (single-end) for {wildcards.sample} using {wildcards.database}" >&2
+        echo "Input reads: {input.reads}" >&2
+
+        # Run sylph profile
+        sylph profile \
+            {input.db} \
+            -r {input.reads} \
+            -t {threads} \
+            --estimate-unknown \
+            --read-seq-id 99.5 \
+            > {output.profile} 2>> {log}
+
+        # Run sylph-tax
+        sylph-tax taxprof \
+            {output.profile} \
+            -t GTDB_r232 \
+            -o {params.mpa_prefix}  2>> {log}
+
+        echo "Finished sylph for {wildcards.sample}" >&2
+        """
+
+ruleorder: sylph_single > sylph
+
+rule sylph_ribodeplete_single:
+    input:
+        single_end = single_end_gate,
+        reads = "data/omics/{sample_type}/{sample}/reads/ribodeplete_noDedup_decon_single_reads_fastp.fastq.gz",
+        db = "data/reference/sylph/{database}.syldb"
+    output:
+        profile = "data/omics/{sample_type}/{sample}/sylph/ribodeplete_profile-{database}.tsv"
+    params:
+        mpa_prefix = "data/omics/{sample_type}/{sample}/sylph/"
+    conda: "config/conda_yaml/sylph.yaml"
+    benchmark: "benchmarks/sylph_ribodeplete/{sample_type}-{sample}__{database}.txt"
+    log: "logs/sylph_ribodeplete/{sample_type}_{sample}__{database}.log"
+    threads: 30
+    resources: mem_mb=50000, time_min=1440, mem_gb = 40
+    shell:
+        """
+        # Record metadata to the log file
+        exec 2> {log}               # Redirect all stderr for this block to the log
+        echo "Starting sylph (single-end, rRNA-depleted, non-deduplicated reads) for {wildcards.sample} using {wildcards.database}" >&2
+        echo "Input reads: {input.reads}" >&2
+
+        # Run sylph profile
+        sylph profile \
+            {input.db} \
+            -r {input.reads} \
+            -t {threads} \
+            --estimate-unknown \
+            --read-seq-id 99.5 \
+            > {output.profile} 2>> {log}
+
+        # Run sylph-tax (output is named after the read file, so it won't collide with the standard sylph rule)
+        sylph-tax taxprof \
+            {output.profile} \
+            -t GTDB_r232 \
+            -o {params.mpa_prefix}  2>> {log}
+
+        echo "Finished sylph for {wildcards.sample}" >&2
+        """
+
+ruleorder: sylph_ribodeplete_single > sylph_ribodeplete
 
 rule sylph_hifi:
     input:
