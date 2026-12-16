@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""
+Utility to find table-formatted hmmr output files that are missing a final newline,
+indicating that they are incomplete.
+"""
+import argparse
+from io import SEEK_END
+
+
+argp = argparse.ArgumentParser(description=__doc__)
+argp.add_argument(
+    'file',
+    nargs='+',
+    help='One or more tabular hmmr output files to check.',
+)
+args = argp.parse_args()
+
+
+for path in args.file:
+    try:
+        with open(path) as ifile:
+            endpos = ifile.seek(0, SEEK_END)
+            ifile.seek(endpos - 1)
+            last = ifile.read()
+            if last != '\n':
+                print(path)
+    except OSError as e:
+        argp.error(f'Failed reading {path}: {type(e).__name__}: {e}')
