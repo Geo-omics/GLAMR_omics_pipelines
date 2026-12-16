@@ -481,8 +481,10 @@ class AssignmentSet(Mapping):
                 try:
                     assignment = Assignment(spec)
                 except InvalidAssignment as e:
-                    print(f'[ERROR] Failed parsing the assignment ({sample_id=}) '
-                          f'on line {lnum}: {e}')
+                    print(
+                        f'[ERROR] Invalid target assignment in {path} on line {lnum} '
+                        f'with {sample_id=}: {e}'
+                    )
                     assignment = Assignment.INVALID
                     manual_override = False
                 else:

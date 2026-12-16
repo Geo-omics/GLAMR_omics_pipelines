@@ -91,7 +91,8 @@ class HMMRAlignment:
 
                 if not line.endswith('\n'):
                     raise RuntimeError(
-                        f'File {path} is incomplete (final line {lnum} misses newline)'
+                        f'hmmr output table "{path}" is incomplete (final line {lnum} '
+                        f'misses newline)'
                     )
 
                 row = line.strip().split()
