@@ -29,7 +29,7 @@ _deps = {}
 
 
 def dependencies(env_dir):
-    pkgname_pat = re.compile(r'^([\w0-9]+)(.*)')
+    pkgname_pat = re.compile(r'^([\w.-]+)(.*)')
     deps = set()
     for i in Path(env_dir).glob('*.yaml'):
         with open(i) as ifile:
@@ -410,7 +410,7 @@ def get_conda_env_package_versions(env):
     we're not running inside an active conda environment.  Not being inside an
     env is fine if env is a snakemake Env.
     """
-    pkgname_pat = re.compile(r'^([\w0-9]+)(.*)')
+    pkgname_pat = re.compile(r'^([\w.-]+)(.*)')
     packages = []
 
     if isinstance(env, Path):
