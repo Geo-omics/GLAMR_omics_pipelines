@@ -6859,7 +6859,9 @@ rule eukcc:
         out_dir = directory("data/projects/{project}/{sample_type}/{sample}/bins/eukcc"),
         done = touch("data/projects/{project}/{sample_type}/{sample}/bins/.done_eukcc")
     params:
-        bin_dir = "data/projects/{project}/{sample_type}/{sample}/bins/all_raw_bins"
+        bin_dir = "data/projects/{project}/{sample_type}/{sample}/bins/all_raw_bins",
+        scratch_dirs = " ".join(config["eukcc"]["scratch_dirs"]),
+        min_free_gb  = config["eukcc"]["scratch_min_free_gb"],
     conda: "config/conda_yaml/eukcc.yaml" # Or your dedicated eukaryotic bin assessment environment
     benchmark: "benchmarks/eukcc/{sample_type}-{project}__{sample}.txt"
     log: "logs/eukcc/{sample_type}-{project}__{sample}.log"
@@ -6870,14 +6872,76 @@ rule eukcc:
     priority: 4
     shell:
         """
-        rm -rf {output.out_dir}
-        
+        set -euo pipefail
+        exec > >(tee {log}) 2>&1
+
+        # EukCC opens one file handle per bin during the MetaEuk protein-split
+        # step (refine.py: split_contig_faa) and doesn't close earlier ones as
+        # it goes. Samples/coassemblies with >~1000 bins blow past the default
+        # 1024 fd soft limit and die with "Too many open files". Raise the
+        # soft limit to the hard cap up front to avoid that.
+        ulimit -n "$(ulimit -Hn)"
+
+        # ---- Pick scratch space: first candidate writable with enough room ----
+        # EukCC writes a per-bin working dir (refine_workdir) that can be tens
+        # of GB; keep that off the shared sample folder. Lab servers mount
+        # scratch differently than Great Lakes, so pin the candidate list per
+        # hostname (same convention as the mmseqs rules). $SLURM_TMPDIR (per-job
+        # local disk on Great Lakes) and any inherited TMPDIR are appended last
+        # so a non-matching list still falls back to usable space.
+        INHERITED_TMPDIR="${{TMPDIR:-}}"
+        EUKCC_TMP=""
+        # Different scratch locations on lab servers
+        if [[ "${{HOSTNAME}}" == "cayman" || "${{HOSTNAME}}" == "vondamm" ]]; then
+            CANDIDATES="/scratch/$USER/eukcc"
+        elif [[ "${{HOSTNAME}}" == "alpena" ]]; then
+            CANDIDATES="/old-geomicro/kiledal-extra/$USER/eukcc"
+        else
+            CANDIDATES="{params.scratch_dirs}"
+        fi
+        for CAND in $CANDIDATES "${{SLURM_TMPDIR:-}}" "$INHERITED_TMPDIR"; do
+            [[ -z "$CAND" ]] && continue
+            CAND=$(eval echo "$CAND")/{wildcards.project}__{wildcards.sample_type}__{wildcards.sample}
+            mkdir -p "$CAND" 2>/dev/null || continue
+            [[ -w "$CAND" ]] || continue
+            FREE_GB=$(df -BG --output=avail "$CAND" 2>/dev/null | tail -1 | tr -dc '0-9')
+            [[ -z "$FREE_GB" ]] && continue
+            if (( FREE_GB >= {params.min_free_gb} )); then EUKCC_TMP="$CAND"; break; fi
+            echo "[tmp] skipping $CAND (only ${{FREE_GB}}G free, need {params.min_free_gb}G)"
+            rmdir "$CAND" 2>/dev/null || true
+        done
+        if [[ -z "$EUKCC_TMP" ]]; then
+            echo "ERROR: no candidate scratch dir has {params.min_free_gb}G free" >&2; exit 1
+        fi
+        echo "[cfg] host=$(hostname) scratch=$EUKCC_TMP"
+        df -h "$EUKCC_TMP"
+        # NB: scratch is deliberately kept if eukcc fails. A leftover dir is a
+        # signal that a run died and is worth a look; it is removed on success.
+        rm -rf "$EUKCC_TMP/eukcc"
+
+        # EukCC exits without writing any output when the bin folder is empty
+        # ("Stopping as no bins in folder"), which would otherwise trip the
+        # mv below under set -e. Short-circuit with an empty output dir.
+        BIN_COUNT=$(find {params.bin_dir} -maxdepth 1 -name "*.fa" 2>/dev/null | wc -l)
+        if (( BIN_COUNT == 0 )); then
+            echo "[skip] no *.fa bins found in {params.bin_dir}; writing empty output"
+            mkdir -p {output.out_dir}
+            rm -rf "$EUKCC_TMP"
+            exit 0
+        fi
+
         eukcc folder \
             --threads {threads} \
             --db {input.ref_db} \
-            --out {output.out_dir} \
+            --out "$EUKCC_TMP/eukcc" \
             --suffix .fa \
-            {params.bin_dir} > {log} 2>&1
+            {params.bin_dir}
 
-        rm -rf {output.out_dir}/refine_workdir
+        # Move only the final results back to the sample folder; drop the
+        # per-bin working dir
+        rm -rf "$EUKCC_TMP/eukcc/refine_workdir"
+        rm -rf {output.out_dir}
+        mv "$EUKCC_TMP/eukcc" {output.out_dir}
+        rm -rf "$EUKCC_TMP"
+        echo "[done] $(date -Is) -- results moved to {output.out_dir}, scratch cleaned"
         """
