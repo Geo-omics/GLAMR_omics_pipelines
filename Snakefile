@@ -3990,7 +3990,254 @@ rule drep_new:
             --length 10000 \
             --genomeInfo {params.genome_info} \
             -g {params.input_bins}
-        """        
+        """
+
+
+##########################################################################################
+# Project-level MAG dereplication and abundance
+#
+# Bins from every sample of a project (data/projects/{project}/metagenomes/*) are filtered,
+# dereplicated together with dRep (99% ANI by default), and the representative MAGs are
+# quantified across all of the project's samples with a single coverm genome run.
+# Outputs go to data/projects/{project}/MAGs/. Uses pipeline files only (no Postgres).
+#
+# Thresholds default to PROJECT_MAG_DEFAULTS; a project can override any of them in an
+# optional data/projects/{project}/project_mags.yaml holding only the keys that change.
+##########################################################################################
+
+PROJECT_MAG_DEFAULTS = dict(
+    # main filter (CheckM1): completeness > x, contamination < y, and contamination not
+    # explained by strain heterogeneity (Contamination * (1 - SH/100)) < z
+    min_completeness = 75,
+    max_contamination = 25,
+    max_other_contam = 5,
+    # taxon rescue: a taxon (GTDB classification truncated at rescue_rank, empty ranks kept, so
+    # novel lineages are their own taxon) with no bin passing the main filter keeps its single
+    # best bin (by dRep-style score) if it clears this floor. Contamination is capped at the main
+    # filter's 25 (was 50, the bins_for_drep tier, which let chimeric bins in; 2026-12-07)
+    rescue_min_completeness = 30,
+    rescue_max_contamination = 25,
+    rescue_rank = "species",
+    # dRep primary/secondary ANI thresholds
+    drep_pa = 0.9,
+    drep_sa = 0.99,
+    # skani primary clustering: require the 15% aligned fraction in both directions of a pair, not
+    # either. With "either", single linkage chained 52% of GVHDset2's genomes (111 genera) into one
+    # primary cluster (1.5 B-row Ndb, multi-day Widb step); "both" gives 12x fewer pairs. Secondary
+    # clustering already needs both directions, so the final clusters are essentially unchanged.
+    drep_primary_min_af_both = True,
+    # samples whose bins are not considered (their reads are still used for abundance)
+    exclude_bin_samples = [],
+)
+
+
+def project_samples(project):
+    """Sample dirs of a project's metagenomes (skips non-sample dirs, i.e. those without reads/)"""
+    return sorted(
+        os.path.basename(d)
+        for d in glob(f"data/projects/{project}/metagenomes/*")
+        if os.path.isdir(os.path.join(d, "reads"))
+    )
+
+
+def project_mag_params(wildcards):
+    """PROJECT_MAG_DEFAULTS merged with the project's optional project_mags.yaml"""
+    import yaml
+    params = dict(PROJECT_MAG_DEFAULTS)
+    override_file = f"data/projects/{wildcards.project}/project_mags.yaml"
+    if os.path.isfile(override_file):
+        with open(override_file) as f:
+            override = yaml.safe_load(f) or {}
+        unknown = set(override) - set(PROJECT_MAG_DEFAULTS)
+        if unknown:
+            raise ValueError(f"{override_file}: unknown setting(s) {sorted(unknown)}, "
+                             f"expected some of {sorted(PROJECT_MAG_DEFAULTS)}")
+        params.update(override)
+    return params
+
+
+def project_bin_samples(wildcards):
+    exclude = set(project_mag_params(wildcards)["exclude_bin_samples"])
+    return [s for s in project_samples(wildcards.project) if s not in exclude]
+
+
+def project_mag_select_input(wildcards):
+    sample_dirs = [f"data/projects/{wildcards.project}/metagenomes/{s}" for s in project_bin_samples(wildcards)]
+    return dict(
+        checkm = [f"{d}/bins/all_raw_bins/checkm.txt" for d in sample_dirs],
+        gtdb = [f"{d}/bins/.done_GTDB_r232" for d in sample_dirs],
+    )
+
+
+def project_mag_reads(wildcards):
+    """fwd/rev read pairs of every project sample, interleaved in the order coverm -c expects"""
+    return [f"data/omics/metagenomes/{s}/reads/fastp_decon/{s}_{d}.fastq.gz"
+            for s in project_samples(wildcards.project) for d in ("fwd", "rev")]
+
+
+rule project_mag_select:
+    input:
+        unpack(project_mag_select_input),
+        script = "<code>/select_project_mags.R"
+    output:
+        selected = "data/projects/{project}/MAGs/selection/selected_bins.tsv",
+        genome_info = "data/projects/{project}/MAGs/selection/genome_info.csv",
+        genome_list = "data/projects/{project}/MAGs/selection/genomes.txt",
+        thresholds = "data/projects/{project}/MAGs/selection/thresholds_used.yaml",
+        qc_scatter = "data/projects/{project}/MAGs/selection/qc_quality_scatter.png",
+        qc_curves = "data/projects/{project}/MAGs/selection/qc_taxa_vs_completeness.png"
+    params:
+        p = project_mag_params,
+        samples = lambda wc: ",".join(project_bin_samples(wc)),
+        project_dir = "data/projects/{project}",
+        out_dir = "data/projects/{project}/MAGs/selection",
+        link_dir = "data/projects/{project}/MAGs/drep_input"
+    singularity: "docker://eandersk/r_microbiome"
+    benchmark: "benchmarks/project_mag_select/{project}.txt"
+    log: "logs/project_mag_select/{project}.log"
+    resources: mem_mb = 50000, time_min = 240
+    shell:
+        """
+        {input.script} \
+            --project_dir={params.project_dir} \
+            --samples={params.samples} \
+            --out_dir={params.out_dir} \
+            --link_dir={params.link_dir} \
+            --min_completeness={params.p[min_completeness]} \
+            --max_contamination={params.p[max_contamination]} \
+            --max_other_contam={params.p[max_other_contam]} \
+            --rescue_min_completeness={params.p[rescue_min_completeness]} \
+            --rescue_max_contamination={params.p[rescue_max_contamination]} \
+            --rescue_rank={params.p[rescue_rank]} \
+            --drep_pa={params.p[drep_pa]} \
+            --drep_sa={params.p[drep_sa]} 2>&1 | tee {log}
+        """
+
+
+rule project_drep:
+    input:
+        genome_info = rules.project_mag_select.output.genome_info,
+        genome_list = rules.project_mag_select.output.genome_list
+    output:
+        done = touch("data/projects/{project}/MAGs/.drep_done")
+    params:
+        p = project_mag_params,
+        drep_dir = "data/projects/{project}/MAGs/drep",
+        no_bins_marker = "data/projects/{project}/MAGs/.no_qualifying_bins",
+        af_both = lambda wc: "--primary_skani_min_af_both" if project_mag_params(wc)["drep_primary_min_af_both"] else ""
+    conda: "config/conda_yaml/drep.yaml"
+    benchmark: "benchmarks/project_drep/{project}.txt"
+    log: "logs/project_drep/{project}.log"
+    threads: 32
+    resources: mem_mb = 200000, time_min = 10080
+    shell:
+        """
+        rm -rf {params.drep_dir} {params.no_bins_marker} # Clear any old drep output
+
+        if [[ ! -s {input.genome_list} ]]; then
+            echo "No bins passed the project quality filter, skipping dRep" | tee {params.no_bins_marker} {log}
+            exit 0
+        fi
+
+        # Bins were already filtered (incl. taxon-rescued ones below dRep's defaults) by
+        # project_mag_select, so dRep's own quality filters are opened up.
+        # --run_tertiary_clustering: re-cluster just the winners (primary ANI relaxed to
+        # drep_pa - 0.05; same -sa and af_both) so near-identical genomes that landed in
+        # different primary clusters don't both become MAGs. Merged clusters are renamed,
+        # e.g. 1.5_2.3, in both Wdb and Cdb (Cdb keeps original_secondary_cluster; its
+        # primary_cluster is not updated), and dereplicated_genomes/ is rebuilt to match.
+        dRep dereplicate \
+            {params.drep_dir} \
+            -p {threads} \
+            -g {input.genome_list} \
+            --genomeInfo {input.genome_info} \
+            --completeness 0 \
+            --contamination 100 \
+            --length 10000 \
+            -pa {params.p[drep_pa]} \
+            -sa {params.p[drep_sa]} \
+            {params.af_both} \
+            --run_tertiary_clustering \
+            --skip_plots 2>&1 | tee {log}
+        """
+
+
+rule project_mag_abundance:
+    input:
+        drep_done = rules.project_drep.output.done,
+        reads = project_mag_reads
+    output:
+        abund = "data/projects/{project}/MAGs/abundance/coverm_genome.tsv"
+    params:
+        reps_dir = "data/projects/{project}/MAGs/drep/dereplicated_genomes",
+        tmpdir = "data/projects/{project}/MAGs/abundance/tmp"
+    conda: "config/conda_yaml/coverm.yaml"
+    benchmark: "benchmarks/project_mag_abundance/{project}.txt"
+    log: "logs/project_mag_abundance/{project}.log"
+    threads: 42 # fits the geomicro 2/3 core cap on any node
+    resources: mem_mb = 300000, time_min = 14400
+    shell:
+        """
+        export TMPDIR={params.tmpdir}
+        [[ "${{HOSTNAME}}" == "cayman" || "${{HOSTNAME}}" == "vondamm" ]] && export TMPDIR=/scratch/$USER/project_mag_abundance/{wildcards.project}
+        mkdir -p $TMPDIR
+
+        if ! ls {params.reps_dir}/*.fa > /dev/null 2>&1; then
+            echo "No dereplicated MAGs for this project, writing empty abundance table" | tee {log}
+            printf "Sample\\tGenome\\n" > {output.abund}
+            exit 0
+        fi
+
+        # Competitive mapping of every sample against all representative MAGs. coverm
+        # concatenates the genomes into one reference, prefixing contigs with the genome name.
+        coverm genome \
+            --genome-fasta-directory {params.reps_dir} \
+            -x fa \
+            -c {input.reads} \
+            -t {threads} \
+            --mapper strobealign \
+            --min-read-percent-identity 95 \
+            -m relative_abundance mean trimmed_mean covered_bases variance length count reads_per_base rpkm tpm \
+            --min-covered-fraction 0 \
+            --output-format sparse \
+            -o {output.abund} 2>&1 | tee {log}
+
+        rm -rf $TMPDIR
+        """
+
+
+rule project_mag_summary:
+    input:
+        selected = rules.project_mag_select.output.selected,
+        drep_done = rules.project_drep.output.done,
+        abund = rules.project_mag_abundance.output.abund,
+        script = "<code>/summarize_project_mags.R"
+    output:
+        mags = "data/projects/{project}/MAGs/project_MAGs.tsv",
+        abund = "data/projects/{project}/MAGs/project_MAG_abundance.tsv"
+    params:
+        drep_dir = "data/projects/{project}/MAGs/drep"
+    singularity: "docker://eandersk/r_microbiome"
+    benchmark: "benchmarks/project_mag_summary/{project}.txt"
+    log: "logs/project_mag_summary/{project}.log"
+    resources: mem_mb = 32000, time_min = 120
+    shell:
+        """
+        {input.script} \
+            --project={wildcards.project} \
+            --selected={input.selected} \
+            --drep_dir={params.drep_dir} \
+            --coverm={input.abund} \
+            --out_mags={output.mags} \
+            --out_abund={output.abund} 2>&1 | tee {log}
+        """
+
+
+rule project_mags:
+    input:
+        expand("data/projects/{project}/MAGs/project_MAG_abundance.tsv",
+               project = config.get("project_mag_projects") or [])
+
 
 rule GTDB:
     input:
