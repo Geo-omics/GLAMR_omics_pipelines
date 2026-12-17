@@ -3934,7 +3934,11 @@ rule checkm_new:
 checkpoint dastool_new:
     input:
         contigs = rules.rename_contigs.output.contigs,
-        checkm_res = "data/projects/{project}/{sample_type}/{sample}/bins/all_raw_bins/checkm.txt"
+        checkm_res = "data/projects/{project}/{sample_type}/{sample}/bins/all_raw_bins/checkm.txt",
+        # The per-binner das_tool/{binner}_contigs.tsv tables this reads are written by
+        # make_das_and_drep_inputs, but only as params there, so without this edge the two rules ran
+        # concurrently. genome_info.csv is the last file that script writes.
+        das_inputs_done = "data/projects/{project}/{sample_type}/{sample}/bins/bins_for_drep/genome_info.csv"
     params:
         bin_folder = "data/omics/{sample_type}/{sample}/bins",
         das_prefix = "data/projects/{project}/{sample_type}/{sample}/bins/das_tool/output/{sample}",
