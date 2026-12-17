@@ -3327,7 +3327,14 @@ rule index_contig_coverage:
         parallel -j {threads} samtools index -@ 1 ::: {input.bam_dir}/*.bam
         """
 
-rule concoct:
+# CONCOCT coverage on the 10 kb cut-up contigs, split out of rule concoct so it
+# gets its own small reservation and benchmark, and survives a failed CONCOCT run.
+# code/concoct_coverage_table_lowmem.py gives output identical to CONCOCT's
+# concoct_coverage_table.py, but streams samtools bedcov output in batches of
+# BAMs instead of loading everything into pandas (which ran out of memory on
+# coassemblies with many BAMs). Batch files go to params.tmpdir; peak disk use
+# there is about the size of cut_coverage_table.tsv (10-15 GB for coassemblies).
+rule concoct_cut_coverage:
     input:
         contigs = rules.rename_contigs.output.contigs,
         bam_index = rules.index_contig_coverage.output.index_done,
@@ -3336,16 +3343,50 @@ rule concoct:
     output:
         cut_contigs = "data/projects/{project}/{sample_type}/{sample}/bins/CONCOCT/cut_contigs_10K.fa",
         cut_contigs_bed = "data/projects/{project}/{sample_type}/{sample}/bins/CONCOCT/contigs_10K.bed",
-        merged_clustering = "data/projects/{project}/{sample_type}/{sample}/bins/CONCOCT/output/clustering_merged.csv",
         cut_coverage = "data/projects/{project}/{sample_type}/{sample}/bins/CONCOCT/cut_coverage_table.tsv"
     params:
-        outdir = "data/projects/{project}/{sample_type}/{sample}/bins/CONCOCT/output",
         #bam = "data/projects/{project}/{sample_type}/{sample}/bins/bam/*.bam"
-        bam = config["binning_bam_dir"] + "/*.bam" # This is the default
+        bam = config["binning_bam_dir"] + "/*.bam", # This is the default
         #bam = "/ssd/GLAMR/binning/bams/bams/{project}/{sample_type}/{sample}/*.bam" #changed just for Paul's coassembly
+        tmpdir = "tmp/concoct_cut_coverage/{project}/{sample_type}/{sample}",
+        chunk_size = 50 # BAMs per samtools bedcov batch; {threads} batches run at once
+    benchmark: "benchmarks/concoct_cut_coverage/{sample_type}-{project}__{sample}.txt"
+    conda: "config/conda_yaml/concoct.yaml"
+    threads: 8
+    resources: mem_mb=32000, time_min=10080 # first guess: tune from benchmarks/concoct_cut_coverage
+    priority: 3
+    shell:
+        """
+        rm -rf {params.tmpdir} # leftovers from a run killed with SIGKILL
+
+        cut_up_fasta.py {input.contigs} -c 10000 -o 0 --merge_last -b {output.cut_contigs_bed} > {output.cut_contigs}
+
+        python code/concoct_coverage_table_lowmem.py \
+            --threads {threads} \
+            --chunk_size {params.chunk_size} \
+            --tmpdir {params.tmpdir} \
+            {output.cut_contigs_bed} {params.bam} > {output.cut_coverage}
+
+        rm -rf {params.tmpdir}
+        """
+
+
+rule concoct:
+    input:
+        cut_contigs = rules.concoct_cut_coverage.output.cut_contigs,
+        cut_coverage = rules.concoct_cut_coverage.output.cut_coverage,
+        contigs = rules.rename_contigs.output.contigs
+    output:
+        merged_clustering = "data/projects/{project}/{sample_type}/{sample}/bins/CONCOCT/output/clustering_merged.csv"
+    params:
+        outdir = "data/projects/{project}/{sample_type}/{sample}/bins/CONCOCT/output"
     benchmark: "benchmarks/concoct/{sample_type}-{project}__{sample}.txt"
     conda: "config/conda_yaml/concoct.yaml"
     threads: 24
+    # Sized when this rule also built the coverage table. CONCOCT loads the
+    # whole cut_coverage_table.tsv into pandas, so coassemblies may still need
+    # the larger settings below: check benchmarks/concoct (now clustering only)
+    # against benchmarks/concoct_cut_coverage before lowering them.
     resources: mem_mb=150000, time_min=10080, mem_gb = 50 # standard samples
     #resources: mem_mb=170000, time_min=10080, mem_gb = 50 # coassembly
     #resources: mem_mb=1200000, time_min=18720, partition = "largemem" # XLcoassembly
@@ -3354,11 +3395,7 @@ rule concoct:
         """
         export OMP_THREAD_LIMIT={threads}
 
-        cut_up_fasta.py {input.contigs} -c 10000 -o 0 --merge_last -b {output.cut_contigs_bed} > {output.cut_contigs}
-        
-        concoct_coverage_table.py {output.cut_contigs_bed} {params.bam} > {output.cut_coverage}
-
-        concoct --threads {threads} --composition_file {output.cut_contigs} --coverage_file {output.cut_coverage} -b {params.outdir}/
+        concoct --threads {threads} --composition_file {input.cut_contigs} --coverage_file {input.cut_coverage} -b {params.outdir}/
         
         merge_cutup_clustering.py {params.outdir}/clustering_gt1000.csv > {output.merged_clustering}
 
