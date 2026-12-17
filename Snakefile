@@ -4021,6 +4021,10 @@ rule drep_new:
             exit 0
         fi
         
+        # --run_tertiary_clustering: re-cluster the winners so one genome split across
+        # several secondary clusters doesn't yield duplicate MAGs. Average linkage keeps
+        # pieces apart when some members don't overlap (alignment coverage 0 -> distance 1).
+        # Merged clusters are renamed e.g. 1_1.2; Cdb gains original_secondary_cluster.
         dRep dereplicate \
             {params.main_dir} \
             -p {threads} \
@@ -4029,6 +4033,7 @@ rule drep_new:
             -pa 0.9 \
             -sa 0.99 \
             --length 10000 \
+            --run_tertiary_clustering \
             --genomeInfo {params.genome_info} \
             -g {params.input_bins}
         """
