@@ -3494,7 +3494,19 @@ rule checkm_new_per_sample:
     priority: 4
     shell:
         """
-        checkm lineage_wf --tab_table -f {output.results} -x fa -t {threads} {params.in_dir} {params.out_dir}
+        # lineage_wf reuses any checkm/bins/<bin>/genes.faa already present. Start clean, and
+        # drop the working dir afterwards -- only checkm.txt is used downstream.
+        
+        rm -rf {params.out_dir}
+        
+        checkm lineage_wf \
+            --tab_table \
+            -f {output.results} \
+            -x fa \
+            -t {threads} \
+            {params.in_dir} {params.out_dir}
+        
+        rm -rf {params.out_dir} || echo "WARNING: could not fully remove {params.out_dir}" >&2
         """
 
 rule checkm2:
