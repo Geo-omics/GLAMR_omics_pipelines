@@ -1,0 +1,9 @@
+channels:
+  - conda-forge
+  - bioconda
+  - biobakery
+dependencies:
+  # humann 3.9 is a python 3.12 build; unpinned, the solver pairs it with a newer python that can't import it
+  - python=3.12
+  - humann=3.9
+  - glpk

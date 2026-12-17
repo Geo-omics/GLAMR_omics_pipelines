@@ -2644,6 +2644,317 @@ rule eggnog:
         [[ -s {output.annotations} ]]
         """
 
+# Rather than re-mapping reads, annotated assembly genes + their read abundances
+# are handed to HUMAnN3 as a "genetable", so only its pathway step runs
+# (MinPath gap-filling + structured MetaCyc abundance/coverage). Genes are put
+# in level-4 EC space, which is how HUMAnN's MetaCyc reactions are keyed.
+# Either KOfamScan (KO -> EC) or eggNOG-mapper (its EC column) can feed it.
+
+humann_annotations = {
+    "kofam": rules.kofam_scan.output.ko_annot,
+    "eggnog": rules.eggnog.output.annotations,
+}
+
+rule humann_metacyc_ec_db:
+    """
+    HUMAnN-format reactions + pathways databases keyed on level-4 EC, and a
+    KO -> EC map from the kofamscan ko_list. Pathway definitions are HUMAnN 3.9's
+    default (MetaCyc v24, filtered, with sub-reactions expanded).
+    """
+    input:
+        ko_list = "data/reference/kegg/kofamscan/ko_list"
+    output:
+        reactions = "data/reference/humann_metacyc_ec/metacyc_reactions_ec.tsv",
+        pathways = "data/reference/humann_metacyc_ec/metacyc_pathways_structured_filtered_v24_subreactions",
+        ko2ec = "data/reference/humann_metacyc_ec/ko_to_ec.tsv"
+    conda: "config/conda_yaml/humann39.yaml"
+    log: "logs/humann_metacyc_ec_db/humann_metacyc_ec_db.log"
+    resources: cpus = 1, mem_mb = 4000, time_min = 30
+    shell:
+        """
+        logto {log}
+        H=$(python -c "import humann, os; print(os.path.dirname(humann.__file__))")/data/pathways
+
+        # HUMAnN's ReactionsDatabase drops lines with <= 2 fields, so a bare
+        # reaction<TAB>EC file is silently ignored. The inert PAD column keeps
+        # each line; it is never read back since only reaction -> genes is used.
+        bzcat $H/metacyc_reactions_level4ec_only.uniref.bz2 \
+            | awk -F'\\t' 'BEGIN{{OFS="\\t"}}{{print $1,$2,"PAD_"NR}}' > {output.reactions}
+
+        cp $H/metacyc_pathways_structured_filtered_v24_subreactions {output.pathways}
+
+        # every complete EC listed in a KO definition, e.g. "... [EC:6.3.2.29 6.3.2.30]"
+        awk -F'\\t' 'NR>1{{def=$NF; while (match(def,/\\[EC:[^]]*\\]/)) {{ec=substr(def,RSTART+4,RLENGTH-5); n=split(ec,a," "); for(i=1;i<=n;i++) if(a[i] !~ /-/) print $1"\\t"a[i]; def=substr(def,RSTART+RLENGTH)}}}}' \
+            {input.ko_list} | sort -u > {output.ko2ec}
+
+        wc -l {output}
+        """
+
+rule humann_genetable:
+    input:
+        annot = lambda wc: humann_annotations[wc.annot],
+        rpkm = rules.calc_gene_abundance.output.reads_vs_genes_rpkm,
+        ko2ec = rules.humann_metacyc_ec_db.output.ko2ec,
+        script = ancient("<code>/build_humann_genetable.R")
+    output:
+        genetable = "data/omics/{sample_type}/{sample}/humann_pathways/{sample}_{annot}_genetable.tsv"
+    wildcard_constraints:
+        annot = "kofam|eggnog"
+    container: "docker://eandersk/r_microbiome"
+    log: "logs/humann_genetable/{sample_type}-{sample}_{annot}.log"
+    benchmark: "benchmarks/humann_genetable/{sample_type}-{sample}_{annot}.txt"
+    resources: cpus = 1, mem_mb = lambda wildcards, attempt: attempt * 48000, time_min = 120
+    shell:
+        """
+        logto {log}
+        {input.script} \
+            --annot={input.annot} \
+            --format={wildcards.annot} \
+            --rpkm={input.rpkm} \
+            --ko2ec={input.ko2ec} \
+            --sample={wildcards.sample} \
+            --out={output.genetable}
+        """
+
+rule humann_pathways:
+    input:
+        genetable = rules.humann_genetable.output.genetable,
+        reactions = rules.humann_metacyc_ec_db.output.reactions,
+        pathways = rules.humann_metacyc_ec_db.output.pathways
+    output:
+        pathabundance = "data/omics/{sample_type}/{sample}/humann_pathways/{annot}/{sample}_{annot}_pathabundance.tsv",
+        pathcoverage = "data/omics/{sample_type}/{sample}/humann_pathways/{annot}/{sample}_{annot}_pathcoverage.tsv"
+    params:
+        basename = "{sample}_{annot}"
+    wildcard_constraints:
+        annot = "kofam|eggnog"
+    conda: "config/conda_yaml/humann39.yaml"
+    log: "logs/humann_pathways/{sample_type}-{sample}_{annot}.log"
+    benchmark: "benchmarks/humann_pathways/{sample_type}-{sample}_{annot}.txt"
+    threads: 2
+    resources: cpus = 2, mem_mb = lambda wildcards, attempt: attempt * 16000, time_min = 240
+    shell:
+        """
+        logto {log}
+        # MinPath shells out to glpsol and only fails with a thread error if it
+        # is missing, after which HUMAnN writes no output at all.
+        command -v glpsol
+
+        humann \
+            --input {input.genetable} \
+            --input-format genetable \
+            --pathways-database {input.reactions},{input.pathways} \
+            --output $(dirname {output.pathabundance}) \
+            --output-basename {params.basename} \
+            --remove-temp-output \
+            --threads {threads}
+        """
+
+# Same, stratified by every genome bin from standardize_bins. MinPath runs once
+# per bin, so time scales with the number of bins (hundreds per sample).
+rule humann_genetable_bins:
+    input:
+        annot = lambda wc: humann_annotations[wc.annot].format(sample_type = wc.sample_type, sample = wc.sample),
+        rpkm = "data/omics/{sample_type}/{sample}/genes/{sample}_READSvsGENES.rpkm",
+        ko2ec = rules.humann_metacyc_ec_db.output.ko2ec,
+        # ancient(): these rules only read existing bins. Without it, an assembly
+        # newer than contig_bins.rds makes snakemake re-run the whole binning
+        # cascade (map_to_contigs, all binners, DAS_Tool, dRep) just to get pathways.
+        contig_bins = ancient("data/projects/{project}/{sample_type}/{sample}/bins/contig_bins.rds"),
+        script = ancient("<code>/build_humann_genetable.R")
+    output:
+        genetable = "data/projects/{project}/{sample_type}/{sample}/bins/humann_pathways/{sample}_{annot}_bins_genetable.tsv"
+    params:
+        # written by standardize_bins.R next to contig_bins.rds, but not a declared output
+        bin_info = "data/projects/{project}/{sample_type}/{sample}/bins/{sample}_bins.tsv",
+        # dRep genome set; a params path so that requesting stratified pathways
+        # does not pull dRep into the DAG for samples that have no quality bins
+        genomes = "data/projects/{project}/{sample_type}/{sample}/bins/drep/dereplicated_genomes"
+    wildcard_constraints:
+        annot = "kofam|eggnog"
+    container: "docker://eandersk/r_microbiome"
+    log: "logs/humann_genetable_bins/{sample_type}-{project}__{sample}_{annot}.log"
+    benchmark: "benchmarks/humann_genetable_bins/{sample_type}-{project}__{sample}_{annot}.txt"
+    threads: 1
+    resources: cpus = 1, mem_mb = lambda wildcards, attempt: attempt * 64000, time_min = 120
+    shell:
+        """
+        logto {log}
+        {input.script} \
+            --annot={input.annot} \
+            --format={wildcards.annot} \
+            --rpkm={input.rpkm} \
+            --ko2ec={input.ko2ec} \
+            --contig_bins={input.contig_bins} \
+            --bin_info={params.bin_info} \
+            --genomes={params.genomes} \
+            --sample={wildcards.sample} \
+            --out={output.genetable}
+        """
+
+use rule humann_pathways as humann_pathways_bins with:
+    input:
+        genetable = rules.humann_genetable_bins.output.genetable,
+        reactions = rules.humann_metacyc_ec_db.output.reactions,
+        pathways = rules.humann_metacyc_ec_db.output.pathways
+    output:
+        pathabundance = "data/projects/{project}/{sample_type}/{sample}/bins/humann_pathways/{annot}/{sample}_{annot}_bins_pathabundance.tsv",
+        pathcoverage = "data/projects/{project}/{sample_type}/{sample}/bins/humann_pathways/{annot}/{sample}_{annot}_bins_pathcoverage.tsv"
+    params:
+        basename = "{sample}_{annot}_bins"
+    log: "logs/humann_pathways_bins/{sample_type}-{project}__{sample}_{annot}.log"
+    benchmark: "benchmarks/humann_pathways_bins/{sample_type}-{project}__{sample}_{annot}.txt"
+    threads: 16
+    resources: cpus = 16, mem_mb = lambda wildcards, attempt: attempt * 32000, time_min = 1440
+
+# Target: community-level pathways from both annotation sources
+rule humann_pathways_sample:
+    input:
+        expand("data/omics/{{sample_type}}/{{sample}}/humann_pathways/{annot}/{{sample}}_{annot}_pathabundance.tsv",
+            annot = humann_annotations)
+    output:
+        touch("data/omics/{sample_type}/{sample}/humann_pathways/.done")
+    localrule: True
+
+# Target: bin-stratified pathways from both annotation sources
+rule humann_pathways_bins_sample:
+    input:
+        expand("data/projects/{{project}}/{{sample_type}}/{{sample}}/bins/humann_pathways/{annot}/{{sample}}_{annot}_bins_pathabundance.tsv",
+            annot = humann_annotations)
+    output:
+        touch("data/projects/{project}/{sample_type}/{sample}/bins/humann_pathways/.done")
+    localrule: True
+
+
+# ---- KEGG module completeness (anvi'o anvi-estimate-metabolism) ----
+# Module completeness from KO annotations, read from plain "enzymes-txt" tables
+# (no anvi'o contigs DB). Modules are scored step by step on specific KOs, which
+# suits small pathways that HUMAnN's MetaCyc filter leaves out.
+
+rule anvio_kegg_data:
+    """
+    anvi'o's pre-processed KEGG snapshot (KOfam HMMs, MODULES.db, BRITE). The
+    snapshot is used because the KEGG REST API refuses bulk downloads.
+    """
+    output:
+        modules_db = "data/reference/anvio/kegg/MODULES.db"
+    params:
+        dir = "data/reference/anvio/kegg"
+    conda: "config/conda_yaml/anvio9.yaml"
+    log: "logs/anvio_kegg_data/anvio_kegg_data.log"
+    resources: cpus = 4, mem_mb = 8000, time_min = 120
+    shell:
+        """
+        logto {log}
+        rm -rf {params.dir}
+        anvi-setup-kegg-data --kegg-data-dir {params.dir} -T {resources.cpus}
+        """
+
+rule anvio_enzymes_txt:
+    input:
+        annot = lambda wc: humann_annotations[wc.annot].format(sample_type = wc.sample_type, sample = wc.sample),
+        rpkm = "data/omics/{sample_type}/{sample}/genes/{sample}_READSvsGENES.rpkm",
+        # ancient(): these rules only read existing bins. Without it, an assembly
+        # newer than contig_bins.rds makes snakemake re-run the whole binning
+        # cascade (map_to_contigs, all binners, DAS_Tool, dRep) just to get pathways.
+        contig_bins = ancient("data/projects/{project}/{sample_type}/{sample}/bins/contig_bins.rds"),
+        script = ancient("<code>/build_anvio_enzymes_txt.R")
+    output:
+        community = "data/projects/{project}/{sample_type}/{sample}/anvio_metabolism/{annot}/{sample}_{annot}_enzymes.txt",
+        bins = directory("data/projects/{project}/{sample_type}/{sample}/anvio_metabolism/{annot}/bin_enzymes")
+    params:
+        # written by standardize_bins.R next to contig_bins.rds, but not a declared output
+        bin_info = "data/projects/{project}/{sample_type}/{sample}/bins/{sample}_bins.tsv",
+        # dRep genome set; a params path so that requesting stratified pathways
+        # does not pull dRep into the DAG for samples that have no quality bins
+        genomes = "data/projects/{project}/{sample_type}/{sample}/bins/drep/dereplicated_genomes"
+    wildcard_constraints:
+        annot = "kofam|eggnog"
+    container: "docker://eandersk/r_microbiome"
+    log: "logs/anvio_enzymes_txt/{sample_type}-{project}__{sample}_{annot}.log"
+    benchmark: "benchmarks/anvio_enzymes_txt/{sample_type}-{project}__{sample}_{annot}.txt"
+    threads: 1
+    resources: cpus = 1, mem_mb = lambda wildcards, attempt: attempt * 48000, time_min = 120
+    shell:
+        """
+        logto {log}
+        {input.script} \
+            --annot={input.annot} \
+            --format={wildcards.annot} \
+            --rpkm={input.rpkm} \
+            --contig_bins={input.contig_bins} \
+            --bin_info={params.bin_info} \
+            --genomes={params.genomes} \
+            --bin_dir={output.bins} \
+            --out={output.community}
+        """
+
+rule anvio_metabolism:
+    input:
+        community = rules.anvio_enzymes_txt.output.community,
+        bins = rules.anvio_enzymes_txt.output.bins,
+        modules_db = rules.anvio_kegg_data.output.modules_db
+    output:
+        community = "data/projects/{project}/{sample_type}/{sample}/anvio_metabolism/{annot}/{sample}_{annot}_modules.txt",
+        bins = "data/projects/{project}/{sample_type}/{sample}/anvio_metabolism/{annot}/{sample}_{annot}_bins_modules.txt"
+    params:
+        kegg_dir = lambda wc, input: os.path.dirname(input.modules_db)
+    wildcard_constraints:
+        annot = "kofam|eggnog"
+    conda: "config/conda_yaml/anvio9.yaml"
+    log: "logs/anvio_metabolism/{sample_type}-{project}__{sample}_{annot}.log"
+    benchmark: "benchmarks/anvio_metabolism/{sample_type}-{project}__{sample}_{annot}.txt"
+    threads: 16
+    resources: cpus = 16, mem_mb = lambda wildcards, attempt: attempt * 32000, time_min = 240
+    shell:
+        """
+        logto {log}
+        out=$(dirname {output.community})
+        tmp=$out/bin_modules_tmp; rm -rf $tmp; mkdir -p $tmp
+
+        # --include-kos-not-in-kofam: eggNOG (and our KOfam release) assign KOs that anvi'o's
+        # KOfam snapshot lacks; they are still valid steps in KEGG module definitions
+        estimate() {{ # enzymes-txt, output prefix
+            anvi-estimate-metabolism --enzymes-txt "$1" --kegg-data-dir "$KEGG_DIR" \
+                --include-kos-not-in-kofam --add-coverage --output-modes modules -O "$2" --quiet
+        }}
+        export -f estimate
+
+        # anvi'o reads MODULES.db with many small SQLite queries; over NFS that costs
+        # ~24 s per invocation against ~7 s from local disk (measured, 118-bin sample).
+        # Stage just the db in $TMPDIR and symlink the rest of the 11 GB kegg dir,
+        # which --enzymes-txt mode never reads.
+        kegg_src=$(realpath {params.kegg_dir})
+        KEGG_DIR=$(mktemp -d -p ${{TMPDIR:-/tmp}} kegg.XXXXXX)
+        trap "rm -rf $KEGG_DIR $tmp" EXIT
+        for f in "$kegg_src"/*; do ln -s "$f" "$KEGG_DIR/$(basename "$f")"; done
+        rm -f "$KEGG_DIR/MODULES.db"
+        cp "$kegg_src/MODULES.db" "$KEGG_DIR/MODULES.db"
+        export KEGG_DIR
+
+        # writes {output.community} ({{prefix}}_modules.txt)
+        estimate {input.community} $out/{wildcards.sample}_{wildcards.annot}
+
+        # one run per genome bin (each is ~7 s); the bin name is the enzymes-txt file name
+        ls {input.bins}/*.txt | xargs -P {threads} -I {{}} bash -c 'estimate {{}} '$tmp'/$(basename {{}} .txt)'
+
+        # stack per-bin tables; anvi'o names the coverage columns after each input file, so strip that prefix
+        awk -F'\\t' 'BEGIN{{OFS="\\t"}}
+            FNR==1 {{ if (NR==1) {{ for (i=1;i<=NF;i++) sub(/^.*_txt_/, "", $i); print }} next }}
+            {{ print }}' $tmp/*_modules.txt > {output.bins}
+        rm -rf $tmp
+        """
+
+# Target: KEGG module completeness for the sample and its bins, from both annotation sources
+rule anvio_metabolism_sample:
+    input:
+        expand("data/projects/{{project}}/{{sample_type}}/{{sample}}/anvio_metabolism/{annot}/{{sample}}_{annot}_modules.txt",
+            annot = humann_annotations)
+    output:
+        touch("data/projects/{project}/{sample_type}/{sample}/anvio_metabolism/.done")
+    localrule: True
+
+
 rule annotate_contigs:
     input:
         genes = rules.prodigal.output.genes,
@@ -3882,6 +4193,67 @@ rule gunc:
             --temp_dir /tmp \
             --out_dir {params.out_dir}
         """
+
+
+rule kegg_pathway_completeness:
+    input:
+        # Both annotations only declare their outputs under data/omics/..., so this input
+        # must use that path; a data/projects/... equivalent would match no rule and be
+        # unbuildable (it is merely visible there through the symlink).
+        annot = lambda wc: humann_annotations[wc.annot].format(sample_type = wc.sample_type, sample = wc.sample),
+        script = ancient("code/kegg_completeness_sample.R")
+    output:
+        completeness = "data/projects/{project}/{sample_type}/{sample}/bins/kegg_completeness/{annot}/{sample}_{annot}_module_completeness.tsv",
+        status = "data/projects/{project}/{sample_type}/{sample}/bins/kegg_completeness/{annot}/{sample}_{annot}_status.tsv",
+        # completeness over every KO in the sample, binned or not -- the community
+        # profile, not the union of the bins
+        community = "data/projects/{project}/{sample_type}/{sample}/bins/kegg_completeness/{annot}/{sample}_{annot}_community_completeness.tsv"
+    params:
+        contig_bins = "data/projects/{project}/{sample_type}/{sample}/bins/contig_bins.rds",
+        # the script takes --kofam or --eggnog; the wildcard already names which
+        ko_flag = lambda wc: wc.annot,
+    wildcard_constraints:
+        annot = "kofam|eggnog",
+    # R comes from the container, give_completeness from the conda env created inside it.
+    # Requires `--sdm conda apptainer` (the *8 profiles request both).
+    container: "docker://eandersk/r_microbiome"
+    conda: "config/conda_yaml/kegg_pathways_completeness.yaml"
+    benchmark: "benchmarks/kegg_pathway_completeness/{sample_type}-{project}__{sample}_{annot}.txt"
+    log: "logs/kegg_pathway_completeness/{sample_type}-{project}__{sample}_{annot}.log"
+    # Single-threaded by nature: ~7.3s per bin (regressed over 1793 runs) is almost all
+    # give_completeness's per-bin path-metric loop, which has no internal parallelism.
+    # Scale across samples with more jobs, not more threads. The earlier note here
+    # blamed a deepcopy of the 573 module graphs; measured, that copy is 0.032s, so it
+    # was never the cost.
+    #
+    # mem_mb sized from the observed distribution rather than a guess: max_rss is
+    # p50 1.9 GB / p90 7.8 GB / max 23.7 GB, so 8 GB clears ~90% of samples first try
+    # and the attempt ladder catches the rest. The old 40 GB fit only 4 concurrent jobs
+    # in the huron profile's 180 GB and was the real throughput limit -- at threads=1
+    # this should run ~22 wide, not 4.
+    threads: 1
+    resources: time_min = 2880, mem_mb = lambda wildcards, attempt: attempt * 8000
+    priority: 4
+    shell:
+        """
+        logto {log}
+        {input.script} \
+            --{params.ko_flag}={input.annot} \
+            --contig_bins={params.contig_bins} \
+            --sample={wildcards.sample} \
+            --out={output.completeness} \
+            --status_out={output.status} \
+            --community_out={output.community}
+        """
+
+
+rule kegg_pathway_completeness_sample:
+    input:
+        expand("data/projects/{{project}}/{{sample_type}}/{{sample}}/bins/kegg_completeness/{annot}/{{sample}}_{annot}_module_completeness.tsv",
+            annot = humann_annotations)
+    output:
+        touch("data/projects/{project}/{sample_type}/{sample}/bins/kegg_completeness/.done")
+    localrule: True
 
 
 rule kofam_scan_bins:
