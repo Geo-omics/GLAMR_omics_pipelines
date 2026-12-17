@@ -40,3 +40,8 @@ pypelib/amplicon/__pycache__
 */__pycache__/*
 *.pyc
 config.yaml
+gvhd2_metacoder/*
+map01100
+ko00910.xml
+nohup.out
+code/dependencies/
