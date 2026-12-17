@@ -4035,13 +4035,13 @@ rule GTDB_to_NCBI:
         no_bins_marker = "data/projects/{project}/{sample_type}/{sample}/bins/.no_qualifying_bins"
     output: "data/projects/{project}/{sample_type}/{sample}/bins/GTDB_r232/gtdb_to_ncbi_taxonmy.tsv"
     # Moved off gtdbtk.yaml (2.1.1) to 2.9.0 on 2026-12-16, together with rule GTDB_r232.
-    # code/GTDBtk_scripts/gtdb_to_ncbi_majority_vote.py does `from gtdbtk.config.output import ...`,
-    # so the output paths it looks for come from whatever gtdbtk is installed in THIS env, while the
-    # files it reads were written by rule GTDB_r232. Keeping 2.1.1 here while that rule moved to
-    # 2.9.0 would mean parsing 2.9.0 output with 2.1.1's path constants. 2.9.0 also fixed
-    # gtdb_to_ncbi_majority_vote for gPlace (it failed at startup in 2.8.0).
-    # The vendored script needs no edit: it prefers the full bac120 classify tree when present and
-    # only falls back to backbone + class-level trees otherwise, and 2.9.0 always writes the full tree.
+    # Runs the majority-vote script that ships INSIDE the gtdbtk 2.9.0 package
+    # (python -m gtdbtk.scripts.gtdb_to_ncbi_majority_vote), not the vendored copy in
+    # code/GTDBtk_scripts/: that copy imports PATH_BACKBONE_BAC120_TREE_FILE and
+    # PATH_CLASS_LEVEL_BAC120_TREE_FILE, which gPlace-era gtdbtk removed, so it dies on import under
+    # 2.9.0. The packaged script always matches the installed gtdbtk's output layout, takes the same
+    # arguments, and writes the same 3-column table. (2.9.0 is also the release that fixed this script
+    # for gPlace; it failed at startup in 2.8.0.)
     conda: "config/conda_yaml/gtdbtk_2.9.0.yaml"
     benchmark: "benchmarks/GTDB_to_NCBI/{sample_type}-{project}__{sample}.txt"
     log: "logs/GTDB_to_NCBI/{sample_type}-{project}__{sample}.log"
@@ -4059,7 +4059,7 @@ rule GTDB_to_NCBI:
             exit 0
         fi
 
-        python $BASE/code/GTDBtk_scripts/gtdb_to_ncbi_majority_vote.py \
+        python -m gtdbtk.scripts.gtdb_to_ncbi_majority_vote \
             --gtdbtk_output_dir {params.out_dir} \
             --output_file {params.out_dir}/gtdb_to_ncbi_taxonmy.tsv \
             --bac120_metadata_file {params.refs}/bac120_metadata_r232.tsv.gz \
