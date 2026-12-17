@@ -1,0 +1,19 @@
+# Environment for NOAA AOML's edna2obis (https://github.com/aomlomics/edna2obis), used by
+# code/darwin_core/run_edna2obis.sh to build Darwin Core Archives from GLAMR FAIRe exports.
+# edna2obis itself is not packaged; run_edna2obis.sh clones the pinned tag into code/dependencies/.
+# Dependencies mirror edna2obis's environment.yml (minus the notebook packages).
+name: edna2obis
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+  - pandas
+  - numpy
+  - openpyxl
+  - pyworms
+  - multiprocess
+  - pygbif=0.6.5     # TEMPORARY: edna2obis v4.0.0 calls name_backbone(name=), removed in pygbif 0.6.6+ (aomlomics/edna2obis#17). 0.6.5 matches against the legacy GBIF backbone; unpin once fixed to get the COL XR backbone.
+  - pytz
+  - pyyaml
+  - rich
+  - pyfiglet

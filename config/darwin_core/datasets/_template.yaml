@@ -1,0 +1,90 @@
+# Dataset-level metadata for a GLAMR Darwin Core (GBIF / OBIS) export.
+# Copy to config/darwin_core/datasets/<set_N>.yaml and fill in. Read by code/darwin_core/glamr_to_faire.R.
+#
+# Two sections:
+#   faire_project  project-level FAIRe terms (go into projectMetadata and from there into the DwC core)
+#   eml_metadata   dataset metadata for eml.xml, in edna2obis's EML_config.yaml format
+#                  (full field reference: code/dependencies/edna2obis/EML_config.yaml)
+# Empty values are filled from the master sheet where possible (title, abstract, BioProject, primary paper).
+#
+# Until the sheet has a home for these (e.g. new studiesdatasets columns), this YAML is where they live.
+
+faire_project:
+  project_id: ""            # default glamr-<set_N>; becomes DwC datasetID and the occurrenceID prefix. Never change after publishing.
+  project_name: ""          # default: EML title, else studiesdatasets "Location and Sampling Scheme"
+  project_contact: ""       # TODO name
+  recordedBy: ""            # TODO who collected the samples, "Name One | Name Two"
+  recordedByID: ""          # TODO ORCIDs, same order, "https://orcid.org/... | https://orcid.org/..."
+  institution: "University of Michigan"
+  institutionID: "https://ror.org/00jmfr291"
+  license: "http://creativecommons.org/licenses/by/4.0/legalcode"   # CC-BY 4.0; GBIF accepts CC0, CC-BY, CC-BY-NC
+  rightsHolder: ""          # TODO
+  accessRights: ""
+  bibliographicCitation: "" # default: DOI of the primary paper in the sheet
+  associated_resource: ""
+  sop_bioinformatics: ""    # e.g. link to the GLAMR amplicon docs
+  study_factor: ""
+
+eml_metadata:
+  title: ""
+  abstract: ""
+  language: "eng"
+  creators: []              # TODO list of {individual_name: {given_name, surname}, organization_name, email, user_id (ORCID URL)}
+  contact: {}               # TODO same structure as a creator, plus address/country
+  metadata_provider: {}
+  associated_parties: []
+  keywords:
+    - keyword: "eDNA"
+    - keyword: "metabarcoding"
+    - keyword: "Laurentian Great Lakes"
+    - keyword: "Occurrence"
+      thesaurus: "GBIF Dataset Type Vocabulary: http://rs.gbif.org/vocabulary/gbif/dataset_type_2015-07-10.xml"
+    - keyword: "Observation"
+      thesaurus: "GBIF Dataset Subtype Vocabulary: http://rs.gbif.org/vocabulary/gbif/dataset_subtype.xml"
+  license: "CC-BY 4.0"
+  licensed:
+    license_name: "Creative Commons Attribution 4.0 International"
+    url: "https://spdx.org/licenses/CC-BY-4.0.html"
+    identifier: "CC-BY-4.0"
+  distribution:
+    information_url: ""
+    download_url: ""
+    links: []
+  geographic_coverage:
+    description: ""
+    description_source_fields: ["locality", "waterBody"]
+    latitude_field: "decimalLatitude"
+    longitude_field: "decimalLongitude"
+  temporal_coverage:
+    event_date_field: "eventDate"
+  taxonomic_coverage:
+    general_description: ""
+    classifications: []
+    rank_fields: ["kingdom", "phylum", "class", "order"]
+  purpose: ""
+  maintenance:
+    description: "Regenerated from the GLAMR database when samples are added or reprocessed."
+    update_frequency: "asNeeded"
+  methods:
+    method_steps:
+      - description: |
+          Reads were processed with the GLAMR amplicon pipeline: HMM-based target-region detection, primer
+          removal with cutadapt, denoising with DADA2 into amplicon sequence variants (ASVs), and taxonomic
+          assignment against the reference database for each marker (see otu_db in the DNA derived data extension).
+    study_extent: ""
+    sampling_description: ""
+    quality_control: |
+      Negative and positive control samples are excluded from occurrences. Reference-database placeholder names
+      were removed before matching names to the GBIF backbone or WoRMS.
+  project:
+    id: ""
+    title: ""
+    project_description: ""
+    funding: ""
+    award:
+      funder_name: ""
+      award_number: ""
+      title: ""
+    personnel: []
+  bibliography: []
+  additional_info: ""

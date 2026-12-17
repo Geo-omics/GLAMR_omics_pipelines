@@ -3,7 +3,7 @@
 'Assign taxonomy to DADA2 ASVs using a DADA2-format reference database
 
 Usage:
-  dada2_assign_taxonomy.R --ref <PATH> --seqs <PATH> --out <PATH> [--cpus <N>] [--tax-levels <LIST>] [--no-rc]
+  dada2_assign_taxonomy.R --ref <PATH> --seqs <PATH> --out <PATH> [--cpus <N>] [--tax-levels <LIST>] [--no-rc] [--boot-out <PATH>]
 
 Options:
   -h --help             Show this screen
@@ -15,6 +15,8 @@ Options:
                         (e.g. PR2 has 9) [default: Kingdom,Phylum,Class,Order,Family,Genus,Species]
   --no-rc               Only classify ASVs in the given orientation (by default
                         the reverse complement is also tried)
+  --boot-out <PATH>     Also write per-rank bootstrap confidence (0-100, same layout
+                        as --out). Used for DwC identificationRemarks / confidence.
 ' -> doc
 
 library(dada2)
@@ -42,7 +44,16 @@ taxa <- assignTaxonomy(
     tryRC = try_rc,
     multithread = cpus,
     verbose = TRUE,
+    outputBootstraps = !is.null(args$boot_out),
 )
+if (!is.null(args$boot_out)) {
+    taxa$boot |>
+        as.data.frame() |>
+        rownames_to_column("asv_id") |>
+        write_tsv(args$boot_out)
+    cat("Bootstrap confidence written to:", args$boot_out, "\n")
+    taxa <- taxa$tax
+}
 
 taxa |>
     as.data.frame() |>

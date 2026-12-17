@@ -1,0 +1,113 @@
+sheet_row	Column_name	display_name	Units	ciglr_fair_e	darwin_core_term	dwc_target	emof_type_id	emof_unit_id	mapping_notes
+2	ProjectID	NCBI BioProject		bioproject_accession		skip			project-level; written to projectMetadata by the exporter
+3	Biosample	NCBI BioSample		biosample_accession		sample			
+4	SRA Accession	SRA accession		seq_samp_id	associatedSequences	skip			run-level; written to experimentRunMetadata by the exporter
+5	GOLD_analysis_projectID	GOLD analysis projectID				skip			
+6	GOLD_sequencing_projectID	GOLD sequencing projectID				skip			
+7	JGI_study	JGI study				skip			
+8	JGI_biosample	JGI biosample				skip			
+9	amplicon_target	amplicon target		target_gene		skip			assay-level; exporter builds target_gene/target_subfragment from the DADA2 run
+10	F_primer	forward primer		pcr_primer_name_forward		skip			assay-level; exporter fills from primer_name_and_sequences
+11	R_primer	reverse primer		pcr_primer_name_reverse		skip			assay-level; exporter fills from primer_name_and_sequences
+12	temp	Temperature	°C	temp		emof	http://vocab.nerc.ac.uk/collection/P01/current/TEMPPR01/	http://vocab.nerc.ac.uk/collection/P06/current/UPAA/	
+13	depth	Sample collection depth	m	minimumDepthInMeters	minimumDepthInMeters	sample			exporter splits ranges (e.g. 0-20) into minimum/maximumDepthInMeters
+14	depth_sediment	Sediment depth	m	depth_sediment		emof			no FAIRe/DwC term; kept as user-defined; needs a vocabulary URI
+15	depth_at_sampling_location	Depth at sampling location	m	tot_depth_water_col		emof		http://vocab.nerc.ac.uk/collection/P06/current/ULAA/	
+16	env_local_scale			env_local_scale		sample			
+17	env_medium	Sample material	""ENVO ontology""	env_medium		sample			
+18	geo_loc_name	Location	""GAZ ontology""	geo_loc_name	locality	sample			exporter also derives waterBody (e.g. Lake Erie)
+19	GAZ_id					skip			
+20	lat	Latitude	""decimal degrees""	decimalLatitude	decimalLatitude	sample			
+21	lon	Longitude	""decimal degrees""	decimalLongitude	decimalLongitude	sample			
+22	collection_date	collection timestamp		eventDate	eventDate	sample			exporter formats ISO 8601; no time zone recorded in GLAMR
+23	NOAA_Site	NOAA site		station_id	locationID	sample			
+24	env_broad_scale	ENVO Ontology ID	""ENVO ontology""	env_broad_scale		sample			
+25	env_broad_scale_name	Biome	""ENVO ontology""			skip			
+26	size_frac_low	Pre-filter pore size	μm	size_frac_low		sample			
+27	size_frac_up	Filter retained pore size	μm	size_frac		sample			FAIRe size_frac = upper (filter) pore size
+28	pH	pH		ph		emof	http://vocab.nerc.ac.uk/collection/P01/current/PHXXZZXX/	http://vocab.nerc.ac.uk/collection/P06/current/UUUU/	
+29	conduc	Conductivity	μS/cm	conduc		emof	http://vocab.nerc.ac.uk/collection/P01/current/CNDCZZ01/		check unit URI for uS/cm
+30	calcium	Calcium	mg/L	calcium		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+31	diss_oxygen	Dissolved oxygen	mg/L	diss_oxygen		emof	http://vocab.nerc.ac.uk/collection/P01/current/DOXYZZXX/	http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+32	potassium	Potassium	mg/L	potassium		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+33	Phosphate	Phosphate	mg/L	phosphate		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+34	magnesium	Magnesium	mg/L	magnesium		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+35	ammonium	Ammonium	mg/L	ammonium		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+36	secchi	Secchi depth	m	secchi		emof		http://vocab.nerc.ac.uk/collection/P06/current/ULAA/	
+37	part_microcyst	Particulate microcystin	μg/L	part_microcyst		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	no standard term; HABs-specific
+38	diss_microcyst	Dissolved Microcystin	μg/L	diss_microcyst		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	no standard term; HABs-specific
+39	tot_microcyst_lcmsms	Total microcystin	μg/L	tot_microcyst_lcmsms		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	no standard term; HABs-specific
+40	ext_phyco	Phycocyanin	μg/L	ext_phyco		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+41	ext_microcyst	Microcystin	μg/L	ext_microcyst		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+42	ext_Anatox	Anatoxin	μg/L	ext_anatox		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+43	chlorophyll	Chlorophyll	μg/L	chlorophyll		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	measurementTypeID depends on method (extracted vs fluorescence)
+44	tot_phos	Total phosphorus	μg/L	tot_phos		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+45	diss_phosp	Total dissolved phosphorus	μg/L	diss_phosp		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+46	soluble_react_phosp	Soluble reactive phosphorus	μg/L	soluble_react_phosp		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+47	ammonia	Ammonia	μg/L	ammonia		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+48	Nitrate_Nitrite	Nitrate and nitrite	mg/L	nitrate_plus_nitrite		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+49	nitrate	Nitrate	mg/L	nitrate		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+50	nitrite	Nitrite	μg/L	nitrite		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+51	urea	Urea	μg/L	urea		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+52	kjeldahl_nit		μmol/L	kjeldahl_nit		emof			
+53	part_org_carb	Particulate organic carbon	mg/L	part_org_carb		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+54	part_org_nitro	Particulate organic nitrogen	mg/L	part_org_nitro		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+55	diss_org_carb	Dissolved organic carbon	mg/L	diss_org_carb		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+56	Col_DOM	DOM absorbance at 400 nm	m-1	col_dom		emof			
+57	H2O2	hydrogen peroxide	nM	h2o2		emof			
+58	suspend_part_matter	Suspended particulate matter	mg/L	suspend_part_matter		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+59	suspend_vol_solid	Suspended volitile solids	mg/L	suspend_vol_solid		emof		http://vocab.nerc.ac.uk/collection/P06/current/UMGL/	
+60	turbidity	Turbidity	NTU	turbidity		emof	http://vocab.nerc.ac.uk/collection/P01/current/TURBXXXX/		check unit URI for NTU
+61	attenuation	Attenuation	m-1	attenuation		emof			
+62	transmission	Transmission	%	transmittance		emof		http://vocab.nerc.ac.uk/collection/P06/current/UPCT/	
+63	microcystis_count	Microcystis cell count	cells/mL	microcystis_count		emof			
+64	planktothrix_count	Planktothrix cell count	cells/mL	planktothrix_count		emof			
+65	anabaena_D_count	Anabaena cell count	cells/mL	anabaena_d_count		emof			
+66	cylindrospermopsis_count	Cylidrospermopsis cell count	cells/mL	cylindrospermopsis_count		emof			
+67	ice_cover	Ice cover	%	ice_cover		emof		http://vocab.nerc.ac.uk/collection/P06/current/UPCT/	
+68	chlorophyll_fluoresence	Chlorophyll a fluorescence	rel AU	chlorophyll_fluorescence		emof			
+69	silicate	Silicate	μmol/L	silicate		emof			
+70	is_blank_neg_control	Negative control	""TRUE / FALSE""	samp_category		skip			exporter builds samp_category from both control flags
+71	is_mock_community_or_pos_control	Mock community	""TRUE / FALSE""	samp_category		skip			exporter builds samp_category from both control flags
+72	samp_vol_we_dna_ext	Volume filtered	mL	samp_vol_we_dna_ext		emof			unit written to samp_vol_we_dna_ext_unit
+73	filtration_duration	Filtration duration	""hh:mm:ss""	filtration_duration		emof			
+74	par	Photosynthetically active radiation	µM/m^2/s	light_intensity		emof			
+75	qPCR_total	qPCR; Phytoxigene total cyanobacteria	copies/mL	qpcr_total		emof			
+76	qPCR_mcyE	qPCR; Phytoxigene mcyE	copies/mL	qpcr_mcye		emof			
+77	qPCR_sxtA	qPCR; Phytoxigene sxtA	copies/mL	qpcr_sxta		emof			
+78	wind_speed	Wind speed	knots	wind_speed		emof			GLAMR unit is knots
+79	wave_height	Wave height		wave_height		emof			
+80	sky			samp_weather		sample			
+81	tot_nit	Total nitrogen	μmol/L	tot_nitro		emof			
+82	green_algae	Green algae	µg/L	green_algae		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+83	bluegreen	Bluegreen algae	µg/L	bluegreen		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+84	diatoms	Diatoms	µg/L	diatoms		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+85	crypto	Cryptophyta	µg/L	crypto		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+86	fluroprobe_total_chla		µg/L	fluroprobe_total_chla		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+87	col_dom_concentration	Colored dissolved organic matter	µg/L	col_dom_concentration		emof		http://vocab.nerc.ac.uk/collection/P06/current/UGPL/	
+88	sortchem					skip			
+89	DNA_num					skip			
+90	phyco_fluoresence	Phycocyanin fluoresence	RFU	phyco_fluorescence		emof			
+91	env_canada_site	Environment Canada Sampling site		station_id	locationID	sample			
+92	env_Kenya_site	Environment Kenya Sampling site		station_id	locationID	sample			
+93	amended_site_name	Amended site name				skip			
+94	host					skip			host-associated samples are out of scope for this export
+95	host_disease					skip			
+96	salinity	Salinity measured using a sonde	""parts per thousand"" ppt	salinity		emof			GLAMR unit is ppt, not PSU
+97	atmospheric_temp	atmospheric temperature	°C	air_temp		emof		http://vocab.nerc.ac.uk/collection/P06/current/UPAA/	
+98	particulate_cyl	particulate cylindrospermopsin	ng/mL	particulate_cyl		emof			
+99	station_description	station description about location		samp_collect_notes		sample			
+100	replicate_id	replicate ID		replicate_number		sample			
+101	orp	Redox potential-ORP	""millivolts"" mV	redox_potential		emof			
+102	cyano_sonde	AlgaeTorch Cyanobacterial abundance	c/L	cyano_sonde		emof			
+103	total_sonde	AlgaeTorch total	c/L	total_sonde		emof			
+104	sequencing_type					skip			
+105	samp_collect_device	sample collection device		samp_collect_device		sample			
+106	tn_tp_ratio			tn_tp_ratio		emof			
+107	anabaenopeptin			anabaenopeptin		emof			
+108	sulfate	Sulfate	µmol/L	sulfate		emof			
+109	sulfide	Sulfide	µmol/L	sulfide		emof			
+110	bco_dmo_dataset	NSF BCO-DMO dataset ID				skip			
+111	barometric_press	Barometric pressure	millibars	pressure		emof			
+112	DRI_dataset	Data Reuse Information				skip			
+113	DRI_paper	Data Reuse Information				skip			
