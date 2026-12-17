@@ -1,0 +1,14 @@
+refdb_pattern	native_name	action	ncbi_taxid	comment
+^silva	Chloroplast	unassign	NA	plastid ASVs get the PR2 host lineage (amplicon_organelle_taxonomy); never map them to Cyanobacteriia
+^silva	Mitochondria	unassign	NA	mitochondrial ASVs get the PR2 host lineage; never map them to Rickettsiales
+^pr2	Cyanobacteria	map	1117	NCBI name is Cyanobacteriota
+^unite	Stramenopila	map	33634	NCBI Stramenopiles
+^unite	Rhodoplantae	map	2763	NCBI Rhodophyta
+^unite	Glaucocystoplantae	map	38254	NCBI Glaucocystophyceae
+^unite	Heterolobosa	map	5752	NCBI Heterolobosea
+^unite	Ichthyosporia	map	127916	NCBI Ichthyosporea
+^unite	Choanoflagellozoa	map	28009	NCBI Choanoflagellata
+^unite	Planomonada	map	1294546	NCBI Planomonadida (synonym)
+^unite	Cryptista	map	2759	not in NCBI (Cryptophyceae + katablepharids); keep at Eukaryota
+^unite	Protista	map	2759	not a taxon; keep at Eukaryota
+^unite	Eukaryota_kgd_Incertae_sedis	map	2759	kingdom incertae sedis; keep at Eukaryota

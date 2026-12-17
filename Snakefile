@@ -5845,6 +5845,123 @@ rule amplicon_dada2_organelle_taxonomy_polish:
     resources: mem_mb=1000, time_min=1
     run: pypelib.amplicon.fix_taxonomy.main(input.seqs, input.taxonomy, output.taxonomy)
 
+def ncbi_map_refdb(db_path):
+    """ Name of a taxonomy reference DB: its file name without the fasta suffix """
+    return re.sub(r'\.(fa|fasta|fna)(\.gz)?$', '', Path(db_path).name)
+
+
+def ncbi_map_path(db_path):
+    """ The NCBI taxid map (rule amplicon_taxdb_ncbi_map) of a taxonomy reference DB """
+    return f"data/reference/amplicons/ncbi_map/{ncbi_map_refdb(db_path)}.ncbi_map.tsv"
+
+
+def ncbi_map_dbs():
+    """
+    All amplicon taxonomy reference DBs, as {refdb name: (path, tax levels)},
+    from amplicon_taxonomy_dbs and amplicon_organelle_taxonomy
+    """
+    dbs = {}
+    for model, path in (config.get('amplicon_taxonomy_dbs') or {}).items():
+        dbs[ncbi_map_refdb(path)] = (path, get_taxonomy_levels(model + '.'))
+    for organelle, settings in (config.get('amplicon_organelle_taxonomy') or {}).items():
+        dbs[ncbi_map_refdb(settings['db'])] = (settings['db'], settings['tax_levels'])
+    return dbs
+
+
+rule amplicon_taxdb_ncbi_map:
+    """
+    Map every lineage (and lineage prefix) of an amplicon taxonomy reference DB
+    to an NCBI taxid, so ASVs classified against SILVA, PR2, UNITE, or MIDORI2
+    can be placed on the NCBI taxonomy used by the website.  Names are matched
+    rank by rank from the root down (falling back to the deepest matched
+    ancestor), MIDORI2 lineages use the taxids that ship with the DB.  Fixes
+    for names that don't match go in config/amplicon_ncbi_overrides.tsv.
+    """
+    input:
+        ref = lambda wc: ncbi_map_dbs()[wc.refdb][0],
+        taxdump = ancient("data/reference/ncbi_tax"),
+        overrides = "config/amplicon_ncbi_overrides.tsv",
+        lib = "code/lib/amplicon_taxonomy_clean.R",
+    output:
+        map = "data/reference/amplicons/ncbi_map/{refdb}.ncbi_map.tsv",
+    params:
+        tax_levels = lambda wc: ncbi_map_dbs()[wc.refdb][1],
+        # MIDORI2: the classification uses the .notaxid copy, the original has the taxids
+        taxid_ref = lambda wc: (
+            '--taxid-ref ' + ncbi_map_dbs()[wc.refdb][0].replace('.notaxid', '')
+            if '.notaxid.' in ncbi_map_dbs()[wc.refdb][0] else ''
+        ),
+    log: "logs/amplicon_taxdb_ncbi_map/{refdb}.log"
+    benchmark: "benchmarks/amplicon_taxdb_ncbi_map/{refdb}.txt"
+    container: "docker://eandersk/r_microbiome"
+    resources: mem_mb=16000, time_min=60
+    shell:
+        """
+        logto {log}
+        $BASE/code/amplicon_ncbi_map.R build \
+            --ref {input.ref} \
+            --tax-levels {params.tax_levels} \
+            --taxdump {input.taxdump} \
+            --overrides {input.overrides} \
+            {params.taxid_ref} \
+            --output {output.map}
+        """
+
+
+def get_amplicon_ncbi_taxid_input(wc):
+    """
+    input function: ASV taxonomy and the NCBI map of its DB, plus the PR2 host
+    taxonomy of organelle ASVs for 16S_rRNA_bac targets
+    """
+    files = {
+        'taxonomy': rules.amplicon_dada2_taxonomy_polish.output.taxonomy.format(**wc),
+        'map': ncbi_map_path(get_taxonomy_db(wc.target_spec)),
+    }
+    if wc.target_spec.startswith('16S_rRNA_bac.'):
+        for organelle in config.get('amplicon_organelle_taxonomy') or {}:
+            files[f'taxonomy_{organelle}'] = rules.amplicon_dada2_organelle_taxonomy_polish.output.taxonomy.format(
+                organelle=organelle, **wc)
+            files[f'map_{organelle}'] = ncbi_map_path(get_organelle_setting(organelle, 'db'))
+    return files
+
+
+def get_amplicon_ncbi_organelle_args(wc, input):
+    """ --organelle name,taxonomy,map,db arguments for code/amplicon_ncbi_map.R assign """
+    args = []
+    for organelle in config.get('amplicon_organelle_taxonomy') or {}:
+        if f'taxonomy_{organelle}' in input.keys():
+            refdb = ncbi_map_refdb(get_organelle_setting(organelle, 'db'))
+            args.append(f"--organelle {organelle},{input['taxonomy_' + organelle]},{input['map_' + organelle]},{refdb}")
+    return ' '.join(args)
+
+
+rule amplicon_ncbi_taxid:
+    """
+    Give each ASV the NCBI taxid of its taxonomy (see rule
+    amplicon_taxdb_ncbi_map), keeping the native lineage.  Chloroplast and
+    mitochondria ASVs of 16S_rRNA_bac targets get the taxid of their PR2 host
+    lineage.
+    """
+    input: unpack(get_amplicon_ncbi_taxid_input)
+    output:
+        taxonomy = "data/projects/{dataset}/dada2.{target_spec}/taxonomy.ncbi.tsv",
+    params:
+        refdb = lambda wc: ncbi_map_refdb(get_taxonomy_db(wc.target_spec)),
+        organelles = get_amplicon_ncbi_organelle_args,
+    log: "logs/amplicon_ncbi_taxid/{dataset}_{target_spec}.log"
+    container: "docker://eandersk/r_microbiome"
+    resources: mem_mb=4000, time_min=10
+    shell:
+        """
+        logto {log}
+        $BASE/code/amplicon_ncbi_map.R assign \
+            --taxonomy {input.taxonomy} \
+            --map {input.map} \
+            --db {params.refdb} \
+            {params.organelles} \
+            --output {output.taxonomy}
+        """
+
 
 def get_target_outputs(wc):
     """
@@ -5862,6 +5979,7 @@ def get_target_outputs(wc):
         rules.amplicon_tabulate_read_counts,
         rules.amplicon_asv_check,
         rules.amplicon_dada2_taxonomy_polish,
+        rules.amplicon_ncbi_taxid,
     ]
     if target.startswith('COI_mito.'):
         deps.append(rules.amplicon_coi_asv_check)
@@ -5872,7 +5990,7 @@ def get_target_outputs(wc):
         for outfile in rule.output
     ]
     if target.startswith('16S_rRNA_bac.'):
-        for organelle in config.get('amplicon_organelle_taxonomy', {}):
+        for organelle in config.get('amplicon_organelle_taxonomy') or {}:
             for i in rules.amplicon_dada2_organelle_taxonomy_polish.output:
                 files.append(i.format(**wc, organelle=organelle))
     return files
