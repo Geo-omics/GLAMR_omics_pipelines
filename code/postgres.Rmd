@@ -16,7 +16,15 @@ library(mirai)
 conflicted::conflicts_prefer(dplyr::select(), dplyr::rename(), dplyr::filter(), dplyr::lag(), base::as.data.frame, readr::as.col_spec())
 
 # Open database connection
-pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023")
+#
+# keepalives*: RPostgres passes unmatched arguments through to libpq as connection parameters, so
+# these turn on TCP keepalives (libpq leaves them off) and probe every 60 s once idle. Without them
+# a section that spends hours inside one long query loses its idle control connection and the run
+# dies with "Failed to prepare query : server closed the connection unexpectedly" -- which is how
+# the eggnog load failed on 2026-12-16 after 5 h 12 min. Connections reach cayman through a tunnel,
+# and it is the idle NAT/firewall state there that drops; keepalive traffic holds it open.
+# Added to all 12 dbConnect calls in this notebook on 2026-12-16.
+pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023", keepalives = 1, keepalives_idle = 60, keepalives_interval = 10, keepalives_count = 6)
 
 
 # Function for getting sample lists from tables quickly using existing index
@@ -183,9 +191,9 @@ tax_info <- taxa_list_std %>%
   relocate(tax_id, tax_name, rank, full_lineage, std_lineage)
 
 dbWriteTable(pg,"tax_info", tax_info, overwrite = TRUE)
-sql('CREATE INDEX "tax_info_tax_id" ON "tax_info" ("tax_id")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "tax_info_tax_name" ON "tax_info" ("tax_name")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "tax_info_rank" ON "tax_info" ("rank")') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "tax_info_tax_id" ON "tax_info" ("tax_id")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "tax_info_tax_name" ON "tax_info" ("tax_name")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "tax_info_rank" ON "tax_info" ("rank")')
 ```
 
 
@@ -745,25 +753,28 @@ read_uniref_read_tophit_report <- function(path, sample_name){
   return(NULL)
 }
 
-message("Dropping indices") # Much faster to drop indices and rebuild than to insert new rows leaving existing indices on
-
 # # For the indices created in DBeaver
 # sql('DROP INDEX public.read_mapping_to_uniref_sample_idx') %>%  DBI::dbSendQuery(pg, .)
 # sql('DROP INDEX public.read_mapping_to_uniref_uniref100_id_idx') %>% DBI::dbSendQuery(pg, .)
 # sql('DROP INDEX public.read_mapping_to_uniref_taxonomy_idx') %>% DBI::dbSendQuery(pg, .)
 
-# For the indexes created by this script
-sql('DROP INDEX public.read_mapping_to_uniref_sample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.read_mapping_to_uniref_uniref100_id') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.read_mapping_to_uniref_taxonomy') %>% DBI::dbSendQuery(pg, .)
+# Indexes are kept in place during loads: incremental loads are a small fraction of this multi-billion-row table,
+# so updating the indexes is much cheaper than rebuilding them (hours on alpena's HDDs), and the table stays queryable.
+# Only worth dropping first for a very large load (roughly >20% of the table), e.g. a full rebuild.
+# DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.read_mapping_to_uniref_sample')
+# DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.read_mapping_to_uniref_uniref100_id')
+# DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.read_mapping_to_uniref_taxonomy')
 
-message("Loading new mapping results")
-walk2(new_uniref_read_mappings$path, new_uniref_read_mappings$sample, read_uniref_read_tophit_report,.progress = TRUE)
+if (nrow(new_uniref_read_mappings) > 0) {
+  message("Loading new mapping results")
+  walk2(new_uniref_read_mappings$path, new_uniref_read_mappings$sample, read_uniref_read_tophit_report,.progress = TRUE)
+  DBI::dbExecute(pg, 'ANALYZE read_mapping_to_uniref')
+}
 
-message("Re-creating indices")
-sql('CREATE INDEX read_mapping_to_uniref_sample ON public.read_mapping_to_uniref (sample)') %>%  DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX read_mapping_to_uniref_uniref100_id ON public.read_mapping_to_uniref (uniref100_id)') %>%  DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX read_mapping_to_uniref_taxonomy ON public.read_mapping_to_uniref (taxonomy)') %>%  DBI::dbSendQuery(pg, .)
+# No-op when the indexes exist; restores them if a drop above was used and a run died before re-creating them
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS read_mapping_to_uniref_sample ON public.read_mapping_to_uniref (sample)')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS read_mapping_to_uniref_uniref100_id ON public.read_mapping_to_uniref (uniref100_id)')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS read_mapping_to_uniref_taxonomy ON public.read_mapping_to_uniref (taxonomy)')
 ```
 
 
@@ -817,22 +828,26 @@ read_uniref_read_tophit_report <- function(path, sample_name){
   return(NULL)
 }
 
-message("Dropping indices") # Much faster to drop indices and rebuild than to insert new rows leaving existing indices on
 
-pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023")
+pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023", keepalives = 1, keepalives_idle = 60, keepalives_interval = 10, keepalives_count = 6)
 
-# For the indexes created by this script
-sql('DROP INDEX public.contig_uniref_tophits_sample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.contig_uniref_tophits_uniref100_id') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.contig_uniref_tophits_taxonomy') %>% DBI::dbSendQuery(pg, .)
+# Indexes are kept in place during loads: incremental loads are a small fraction of this multi-billion-row table,
+# so updating the indexes is much cheaper than rebuilding them (hours on alpena's HDDs), and the table stays queryable.
+# Only worth dropping first for a very large load (roughly >20% of the table), e.g. a full rebuild.
+# DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_uniref_tophits_sample')
+# DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_uniref_tophits_uniref100_id')
+# DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_uniref_tophits_taxonomy')
 
-message("Loading new mapping results")
-walk2(new_uniref_read_mappings$path, new_uniref_read_mappings$sample, read_uniref_read_tophit_report,.progress = TRUE)
+if (nrow(new_uniref_read_mappings) > 0) {
+  message("Loading new mapping results")
+  walk2(new_uniref_read_mappings$path, new_uniref_read_mappings$sample, read_uniref_read_tophit_report,.progress = TRUE)
+  DBI::dbExecute(pg, 'ANALYZE contig_uniref_tophits')
+}
 
-message("Re-creating indices")
-sql('CREATE INDEX contig_uniref_tophits_sample ON public.contig_uniref_tophits (sample)') %>%  DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX contig_uniref_tophits_uniref100_id ON public.contig_uniref_tophits (uniref100_id)') %>%  DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX contig_uniref_tophits_taxonomy ON public.contig_uniref_tophits (taxonomy)') %>%  DBI::dbSendQuery(pg, .)
+# No-op when the indexes exist; restores them if a drop above was used and a run died before re-creating them
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS contig_uniref_tophits_sample ON public.contig_uniref_tophits (sample)')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS contig_uniref_tophits_uniref100_id ON public.contig_uniref_tophits (uniref100_id)')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS contig_uniref_tophits_taxonomy ON public.contig_uniref_tophits (taxonomy)')
 ```
 
 #### Contig UniRef tophits alignments from mmseqs2
@@ -888,22 +903,26 @@ read_uniref_read_tophit_alignments <- function(path, sample_name){
   return(NULL)
 }
 
-message("Dropping indices") # Much faster to drop indices and rebuild than to insert new rows leaving existing indices on
 
-pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023")
+pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023", keepalives = 1, keepalives_idle = 60, keepalives_interval = 10, keepalives_count = 6)
 
-# For the indexes created by this script
-sql('DROP INDEX public.contig_uniref_tophit_alignments_sample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.contig_uniref_tophit_alignments_uniref100_id') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.contig_uniref_tophit_alignments_contig') %>% DBI::dbSendQuery(pg, .)
+# Indexes are kept in place during loads: incremental loads are a small fraction of this multi-billion-row table,
+# so updating the indexes is much cheaper than rebuilding them (hours on alpena's HDDs), and the table stays queryable.
+# Only worth dropping first for a very large load (roughly >20% of the table), e.g. a full rebuild.
+# DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_uniref_tophit_alignments_sample')
+# DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_uniref_tophit_alignments_uniref100_id')
+# DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_uniref_tophit_alignments_contig')
 
-message("Loading new contig tophit alignments")
-walk2(new_uniref_read_mappings$path, new_uniref_read_mappings$sample, read_uniref_read_tophit_alignments,.progress = TRUE)
+if (nrow(new_uniref_read_mappings) > 0) {
+  message("Loading new contig tophit alignments")
+  walk2(new_uniref_read_mappings$path, new_uniref_read_mappings$sample, read_uniref_read_tophit_alignments,.progress = TRUE)
+  DBI::dbExecute(pg, 'ANALYZE contig_uniref_tophit_alignments')
+}
 
-message("Re-creating indices")
-sql('CREATE INDEX contig_uniref_tophit_alignments_sample ON public.contig_uniref_tophit_alignments (sample)') %>%  DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX contig_uniref_tophit_alignments_uniref100_id ON public.contig_uniref_tophit_alignments (uniref100_id)') %>%  DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX contig_uniref_tophit_alignments_contig ON public.contig_uniref_tophit_alignments (contig)') %>%  DBI::dbSendQuery(pg, .)
+# No-op when the indexes exist; restores them if a drop above was used and a run died before re-creating them
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS contig_uniref_tophit_alignments_sample ON public.contig_uniref_tophit_alignments (sample)')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS contig_uniref_tophit_alignments_uniref100_id ON public.contig_uniref_tophit_alignments (uniref100_id)')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS contig_uniref_tophit_alignments_contig ON public.contig_uniref_tophit_alignments (contig)')
 ```
 
 
@@ -920,9 +939,15 @@ lca_samples <- get_pg_table_samples(pg, "contig_lca_uniref", "sample")
 #   collect() %>% 
 #   pull("sample")
 
-contig_lca_annotation_files <- Sys.glob("data/omics/*/*/*_contig_lca.tsv") %>% 
+contig_lca_annotation_files_metaG <- Sys.glob("data/omics/metagenomes/*/*_contig_lca.tsv") %>% 
   data.frame(path = .) %>% 
   unglue::unglue_unnest(path, "data/omics/{sample_type}/{sample}/{sample2}_contig_lca.tsv",remove = FALSE)
+
+contig_lca_annotation_files_metaT <- Sys.glob("data/omics/*/*/assembly/RNAspades/*_contig_lca.tsv") %>% 
+  data.frame(path = .) %>% 
+  unglue::unglue_unnest(path, "data/omics/{sample_type}/{sample}/assembly/RNAspades/{sample2}_contig_lca.tsv",remove = FALSE)
+
+contig_lca_annotation_files <- bind_rows(contig_lca_annotation_files_metaG, contig_lca_annotation_files_metaT)
 
 new_contig_lca_annotation_files <- contig_lca_annotation_files %>% 
   filter(!sample %in% lca_samples$sample,
@@ -955,16 +980,24 @@ read_contig_lca <- function(path, sample_name){
   return(NULL)
 }
 
-# For the indexes created by this script
-sql('DROP INDEX public.contig_lca_uniref_sample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.contig_lca_uniref_contig') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.contig_lca_uniref_taxonomy') %>% DBI::dbSendQuery(pg, .)
+if (nrow(new_contig_lca_annotation_files) > 0) {
+  # Indexes are kept in place during loads: incremental loads are a few % of this ~2B-row table, so updating
+  # the indexes is much cheaper than rebuilding them (hours on alpena's HDDs), and the table stays queryable.
+  # Only worth dropping first for a very large load (roughly >20% of the table), e.g. a full rebuild.
+  # DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_lca_uniref_sample')
+  # DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_lca_uniref_contig')
+  # DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_lca_uniref_taxonomy')
+  
+  walk2(new_contig_lca_annotation_files$path, new_contig_lca_annotation_files$sample, read_contig_lca,.progress = TRUE)
+  
+  # Refresh planner statistics so the new samples are reflected in query plans
+  DBI::dbExecute(pg, 'ANALYZE contig_lca_uniref')
+}
 
-walk2(new_contig_lca_annotation_files$path, new_contig_lca_annotation_files$sample, read_contig_lca,.progress = TRUE)
-
-sql('CREATE INDEX "contig_lca_uniref_sample" ON "contig_lca_uniref" ("sample")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "contig_lca_uniref_contig" ON "contig_lca_uniref" ("contig")') %>%  DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "contig_lca_uniref_taxonomy" ON "contig_lca_uniref" ("taxonomy")') %>% DBI::dbSendQuery(pg, .)
+# No-op when the indexes exist; restores them if a drop above was used and a run died before re-creating them
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "contig_lca_uniref_sample" ON "contig_lca_uniref" ("sample")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "contig_lca_uniref_contig" ON "contig_lca_uniref" ("contig")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "contig_lca_uniref_taxonomy" ON "contig_lca_uniref" ("taxonomy")')
 ```
 
 
@@ -1016,9 +1049,9 @@ read_report <- function(path, samp_name){
 
 community_comp <- walk2(new_uniref_LCA_reports$path, new_uniref_LCA_reports$sample, read_report)
 
-sql('CREATE INDEX "read_mapping_LCA_summary_sample" ON "read_mapping_LCA_summary" ("SampleID")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "read_mapping_LCA_summary_taxonomy" ON "read_mapping_LCA_summary" ("tax_id")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "read_mapping_LCA_summary_genus" ON "read_mapping_LCA_summary" ("Genus")') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "read_mapping_LCA_summary_sample" ON "read_mapping_LCA_summary" ("SampleID")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "read_mapping_LCA_summary_taxonomy" ON "read_mapping_LCA_summary" ("tax_id")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "read_mapping_LCA_summary_genus" ON "read_mapping_LCA_summary" ("Genus")')
 ```
 
 
@@ -1090,9 +1123,9 @@ walk2(new_krakenGTDB_reports$path,
       .progress = TRUE)
 
 # Recreate indices
-sql('CREATE INDEX "krakenGTDB_tax_id" ON "krakenGTDB" ("tax_id")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "krakenGTDBsample" ON "krakenGTDB" ("sample")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "krakenGTDBname" ON "krakenGTDB" ("name")') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "krakenGTDB_tax_id" ON "krakenGTDB" ("tax_id")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "krakenGTDBsample" ON "krakenGTDB" ("sample")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "krakenGTDBname" ON "krakenGTDB" ("name")')
 ```
 ## Kraken: REFSEQ
 ```{r}
@@ -1151,9 +1184,9 @@ read_krakenREFSEQ_to_pg <- function(path, sample) {
 
 # Load new summaries into the database
 # Drop existing indices [speeds up loading of new data]
-sql('DROP INDEX public.krakenREFSEQ_tax_id') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.krakenREFSEQsample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.krakenREFSEQname') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public."krakenREFSEQ_tax_id"')
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public."krakenREFSEQsample"')
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public."krakenREFSEQname"')
 
 # Append new data
 walk2(new_krakenREFSEQ_reports$path, 
@@ -1162,9 +1195,9 @@ walk2(new_krakenREFSEQ_reports$path,
       .progress = TRUE)
 
 # Recreate indices
-sql('CREATE INDEX "krakenREFSEQ_tax_id" ON "krakenREFSEQ" ("tax_id")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "krakenREFSEQsample" ON "krakenREFSEQ" ("sample")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "krakenREFSEQname" ON "krakenREFSEQ" ("name")') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "krakenREFSEQ_tax_id" ON "krakenREFSEQ" ("tax_id")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "krakenREFSEQsample" ON "krakenREFSEQ" ("sample")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "krakenREFSEQname" ON "krakenREFSEQ" ("name")')
 ```
 
 ## GTDB
@@ -1663,19 +1696,23 @@ read_contig_bin_membership <- function(path){
   return(NULL)
 }
 
-# Drop indices to load faster
-# For the indexes created by this script
-dbExecute(pg, 'DROP INDEX IF EXISTS contig_bin_membership_sample')
-dbExecute(pg, 'DROP INDEX IF EXISTS contig_bin_membership_bin')
-dbExecute(pg, 'DROP INDEX IF EXISTS contig_bin_membership_contig')
+# Indexes are kept in place during loads: incremental loads are a small fraction of this multi-billion-row table,
+# so updating the indexes is much cheaper than rebuilding them (hours on alpena's HDDs), and the table stays queryable.
+# Only worth dropping first for a very large load (roughly >20% of the table), e.g. a full rebuild.
+# dbExecute(pg, 'DROP INDEX IF EXISTS contig_bin_membership_sample')
+# dbExecute(pg, 'DROP INDEX IF EXISTS contig_bin_membership_bin')
+# dbExecute(pg, 'DROP INDEX IF EXISTS contig_bin_membership_contig')
 
-walk(new_bin_membership_files$path, read_contig_bin_membership,.progress = TRUE)
+if (nrow(new_bin_membership_files) > 0) {
+  walk(new_bin_membership_files$path, read_contig_bin_membership,.progress = TRUE)
+  DBI::dbExecute(pg, 'ANALYZE contig_bin_membership')
+}
 
 
 # Launch mirai to handle the index creation
 index_task <- mirai({
   # Open a local connection inside the worker
-  worker_pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023")
+  worker_pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023", keepalives = 1, keepalives_idle = 60, keepalives_interval = 10, keepalives_count = 6)
   
   # Execute the index creation
   message("Indexing samples")
@@ -1863,7 +1900,7 @@ walk2(new_kofam_scan_files$path, new_kofam_scan_files$sample, read_kofam_scan,.p
 # Launch mirai to handle the index creation
 kofam_index_task <- mirai({
   # Open a local connection inside the worker
-  worker_pg <- DBI::dbConnect(RPostgres::Postgres(), dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023")
+  worker_pg <- DBI::dbConnect(RPostgres::Postgres(), dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023", keepalives = 1, keepalives_idle = 60, keepalives_interval = 10, keepalives_count = 6)
   
   # Execute the index creation for kofam_scan
   message("Indexing samples")
@@ -1913,7 +1950,11 @@ kofam_index_task <- mirai({
     host = "cayman.earth.lsa.umich.edu", 
     port = "5432", 
     user = "glamr_admin", 
-    password = "glamr2023"
+    password = "glamr2023",
+    keepalives = 1,
+    keepalives_idle = 60,
+    keepalives_interval = 10,
+    keepalives_count = 6
   )
 
   # 2. Define the SQL Query to keep only the top 5 hits per gene
@@ -1988,7 +2029,11 @@ kofam_mv_task <- mirai({
     host = "cayman.earth.lsa.umich.edu", 
     port = "5432", 
     user = "glamr_admin", 
-    password = "glamr2023"
+    password = "glamr2023",
+    keepalives = 1,
+    keepalives_idle = 60,
+    keepalives_interval = 10,
+    keepalives_count = 6
   )
 
   # Define the SQL for the Materialized View
@@ -2111,7 +2156,7 @@ by gene, and gene ids start with the sample name -- so `pg_stats` reports a corr
 and 2.5 minutes instead of ~15 GB and several hours.
 
 ```{r}
-pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023")
+pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023", keepalives = 1, keepalives_idle = 60, keepalives_interval = 10, keepalives_count = 6)
 
 dbExecute(pg, "CREATE INDEX IF NOT EXISTS idx_kofam_signif_anvio_sample_brin
                  ON public.kofam_scan_signif_anvio USING brin (sample)
@@ -2129,8 +2174,10 @@ The `(gene)` and `(ko)` indexes from the chunk above are deliberately still abse
 queries the view that way, and the `CREATE UNIQUE INDEX ... (gene)` is the most likely reason
 the original background task died partway through.
 
-See `code/kegg_completeness_funcs.R`, which depends on this index; its
-`check_kegg_completeness_prereqs()` verifies the plan contains no `Seq Scan` before running.
+This index was added for `code/kegg_completeness_funcs.R`, which used to read this view.
+That path has since been removed -- the KEGG completeness rule is file-based and reads raw
+kofamscan or eggNOG output directly -- so nothing in the pipeline depends on this index
+any more. The view and index are kept for interactive queries.
 
 
 kofam significant hit table
@@ -2147,7 +2194,11 @@ kofam_sig_view_task <- mirai({
     host = "cayman.earth.lsa.umich.edu", 
     port = "5432", 
     user = "glamr_admin", 
-    password = "glamr2023"
+    password = "glamr2023",
+    keepalives = 1,
+    keepalives_idle = 60,
+    keepalives_interval = 10,
+    keepalives_count = 6
   )
 
   # 1. Drop existing view and indexes if they already exist
@@ -2316,7 +2367,7 @@ load_eggnog_parallel <- function(path, sample, eggnog_table, eggnog_annot_table,
       inner_join(annotation_types, by = "annotation_type") %>%
       select(gene, sample, annotation_type_id, value, extra, confidence)
 
-    worker_pg <- DBI::dbConnect(RPostgres::Postgres(), dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023")
+    worker_pg <- DBI::dbConnect(RPostgres::Postgres(), dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023", keepalives = 1, keepalives_idle = 60, keepalives_interval = 10, keepalives_count = 6)
     on.exit(DBI::dbDisconnect(worker_pg))
 
     DBI::dbWithTransaction(worker_pg, {
@@ -2389,7 +2440,7 @@ for (tbl_name in c(eggnog_table, eggnog_annot_table)) {
 if (eggnog_run_index_sql) {
   # Launch mirai to handle the index creation
   eggnog_index_task <- mirai({
-    worker_pg <- DBI::dbConnect(RPostgres::Postgres(), dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023")
+    worker_pg <- DBI::dbConnect(RPostgres::Postgres(), dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023", keepalives = 1, keepalives_idle = 60, keepalives_interval = 10, keepalives_count = 6)
     DBI::dbExecute(worker_pg, "SET maintenance_work_mem = '16GB'")
     for (sql in index_sql) DBI::dbExecute(worker_pg, sql)
     DBI::dbDisconnect(worker_pg)
@@ -2656,8 +2707,8 @@ read_mc_marker_abunds_to_pg <- function(path, sample, marker) {
 
 # Load new summaries into the database
 # Drop existing indices [speeds up loading of new data]
-sql('DROP INDEX public.mc_marker_abunds_sample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.mc_marker_abunds_seq') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.mc_marker_abunds_sample')
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.mc_marker_abunds_seq')
 
 # Append new data
 pwalk(list(path = new_mc_marker_abunds$path, 
@@ -2666,8 +2717,8 @@ pwalk(list(path = new_mc_marker_abunds$path,
           read_mc_marker_abunds_to_pg,.progress = TRUE)
 
 # Recreate indices
-sql('CREATE INDEX "mc_marker_abunds_sample" ON "mc_marker_abunds" ("sample")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "mc_marker_abunds_seq" ON "mc_marker_abunds" ("seqnames")') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "mc_marker_abunds_sample" ON "mc_marker_abunds" ("sample")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "mc_marker_abunds_seq" ON "mc_marker_abunds" ("seqnames")')
 ```
 
 ## Microcystis marker gene (clade level summary)
@@ -2725,8 +2776,8 @@ read_mc_clade_abunds_to_pg <- function(path, sample, marker) {
 
 # Load new summaries into the database
 # Drop existing indices [speeds up loading of new data]
-sql('DROP INDEX public.mc_clade_abund_sample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.mc_clade_abund_clade') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.mc_clade_abund_sample')
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.mc_clade_abund_clade')
 
 # Append new data
 pwalk(list(path = new_mc_clade_abunds$path, 
@@ -2735,8 +2786,8 @@ pwalk(list(path = new_mc_clade_abunds$path,
           read_mc_clade_abunds_to_pg,.progress = TRUE)
 
 # Recreate indices
-sql('CREATE INDEX "mc_clade_abund_sample" ON "mc_clade_abunds" ("sample")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "mc_clade_abund_clade" ON "mc_clade_abunds" ("clade")') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "mc_clade_abund_sample" ON "mc_clade_abunds" ("sample")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "mc_clade_abund_clade" ON "mc_clade_abunds" ("clade")')
 ```
 
 
@@ -2816,8 +2867,8 @@ pwalk(list(path = new_amplicon_summaries$path,
           read_amplicon_summaries_to_pg,.progress = TRUE)
 
 # Recreate indices
-sql('CREATE INDEX "amplicon_region_summary_sample" ON "amplicon_region_summary" ("sample")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "amplicon_region_summary_direction" ON "amplicon_region_summary" ("read_direction")') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "amplicon_region_summary_sample" ON "amplicon_region_summary" ("sample")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "amplicon_region_summary_direction" ON "amplicon_region_summary" ("read_direction")')
 ```
 
 ## Amplicon ASVs (DADA2)
@@ -3188,10 +3239,10 @@ read_benchmarks_to_pg <- function(path, sample, rule) {
 
 # Load new summaries into the database
 # Drop existing indices [speeds up loading of new data]
-sql('DROP INDEX public.benchmarks_sample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.benchmarks_rule') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.benchmarks_sample')
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.benchmarks_rule')
 
-pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023")
+pg <- DBI::dbConnect(RPostgres::Postgres(),dbname = "glamr_data", host = "cayman.earth.lsa.umich.edu", port = "5432", user = "glamr_admin", password = "glamr2023", keepalives = 1, keepalives_idle = 60, keepalives_interval = 10, keepalives_count = 6)
 # Append new data
 purrr::pwalk(.l = list(new_benchmark_tsvs$path,
                   new_benchmark_tsvs$sample,
@@ -3199,8 +3250,8 @@ purrr::pwalk(.l = list(new_benchmark_tsvs$path,
              .f = read_benchmarks_to_pg,.progress = TRUE)
 
 # Recreate indices
-sql('CREATE INDEX "benchmarks_sample" ON "benchmarks" ("sample")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "benchmarks_rule" ON "benchmarks" ("rule")') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "benchmarks_sample" ON "benchmarks" ("sample")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "benchmarks_rule" ON "benchmarks" ("rule")')
 ```
 
 
@@ -3270,8 +3321,8 @@ read_contig_search_res <- function(path, sample, search_name) {
 
 # Load new summaries into the database
 # Drop existing indices [speeds up loading of new data]
-sql('DROP INDEX public.contig_blast_sample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.contig_blast_search_name') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_blast_sample')
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.contig_blast_search_name')
 
 # Append new data
 pwalk(list(path = new_contig_search_res$path, 
@@ -3281,8 +3332,8 @@ pwalk(list(path = new_contig_search_res$path,
       .progress = TRUE)
 
 # Recreate indices
-sql('CREATE INDEX "contig_blast_sample" ON "contig_blast" ("sample")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "contig_blast_search_name" ON "contig_blast" ("search_name")') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "contig_blast_sample" ON "contig_blast" ("sample")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "contig_blast_search_name" ON "contig_blast" ("search_name")')
 ```
 
 
@@ -3328,13 +3379,13 @@ read_antismash_counts <- function(path, sample_name){
 }
 
 # For the indexes created by this script
-sql('DROP INDEX public.antismash_assembly_counts_sample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.antismash_assembly_counts_group') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.antismash_assembly_counts_sample')
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.antismash_assembly_counts_group')
 
 walk2(new_antismash_assembly_files$path, new_antismash_assembly_files$sample, read_antismash_counts,.progress = TRUE)
 
-sql('CREATE INDEX "antismash_assembly_counts_sample" ON "antismash_assembly_counts" ("sample")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "antismash_assembly_counts_group" ON "antismash_assembly_counts" ("group")') %>%  DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "antismash_assembly_counts_sample" ON "antismash_assembly_counts" ("sample")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "antismash_assembly_counts_group" ON "antismash_assembly_counts" ("group")')
 ```
 
 ##### regions
@@ -3385,13 +3436,13 @@ read_antismash_regions <- function(path, sample_name){
 }
 
 # For the indexes created by this script
-sql('DROP INDEX public.antismash_assembly_regions_sample') %>% DBI::dbSendQuery(pg, .)
-sql('DROP INDEX public.antismash_assembly_regions_contig') %>% DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.antismash_assembly_regions_sample')
+DBI::dbExecute(pg, 'DROP INDEX IF EXISTS public.antismash_assembly_regions_contig')
 
 walk2(new_antismash_assembly_files$path, new_antismash_assembly_files$sample, read_antismash_regions,.progress = TRUE)
 
-sql('CREATE INDEX "antismash_assembly_regions_sample" ON "antismash_assembly_regions" ("sample")') %>% DBI::dbSendQuery(pg, .)
-sql('CREATE INDEX "antismash_assembly_regions_contig" ON "antismash_assembly_regions" ("contig")') %>%  DBI::dbSendQuery(pg, .)
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "antismash_assembly_regions_sample" ON "antismash_assembly_regions" ("sample")')
+DBI::dbExecute(pg, 'CREATE INDEX IF NOT EXISTS "antismash_assembly_regions_contig" ON "antismash_assembly_regions" ("contig")')
 ```
 
 ## EukCC
