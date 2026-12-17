@@ -94,7 +94,8 @@ samples <- samples |>
                             file.path(args$input_base, rev_fastq)))
 
 if (nrow(assignments) != nrow(samples)) {
-    stop('the sample file listing is missing rows for some samples??')
+    stop('the sample file listing is missing rows for some samples??',
+         '  Expected ', nrow(assignments), ' but got ', nrow(samples), ' !')
 }
 
 # Create symlinks to our fastq files, soley so that we can have the sample id
