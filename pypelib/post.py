@@ -985,6 +985,12 @@ def post_production(log, workflow=None, *, data_root=None, checkout_file=None,
     dry_run [bool]:
         Set to True for testing if no suitable checkout file is available.
         This will print output files to stdout.
+
+    To skip this function if post-production is otherwise configured add
+
+        --config post-production=False
+
+    to your snakemake command line.
     """
     if not workflow.config.get('post-production'):
         return
