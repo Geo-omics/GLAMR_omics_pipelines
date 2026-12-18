@@ -764,9 +764,9 @@ class AssignmentSet(Mapping):
         Some clever sorting for output rows
 
         We assume that usually runs of numbered samples have the same target.
-        Accordingly, rows are grouped by target.  And within a target group
-        samples are ordered by number.  Specials are sorted within the group
-        its samples is numbered by.
+        Accordingly, rows get grouped by target.  And within a target group
+        samples get ordered by number.  Specials are sorted, on a best-effort
+        base, within the group its samples is numbered by.
         """
         num2targets = {}
         for sample_id, assignment, _ in rows:
@@ -798,12 +798,18 @@ class AssignmentSet(Mapping):
             for other, target in num2targets.items():
                 diff = abs(other - num)
                 if nearest is None or diff < nearest[0]:
-                    nearest = (diff, target)
+                    nearest = (diff, {target})
+                elif diff == nearest[0]:
+                    # track ties
+                    nearest = (diff, nearest[1] | {target})
 
             if nearest is None:
                 return (str(assignment), sys.maxsize, sample_id)
             else:
-                return (nearest[1], num, sample_id)
+                # pick first among ties to ensure stability across consecutive
+                # runs (rows might flip back and forth)
+                target = sorted(nearest[1])[0]
+                return (target, num, sample_id)
 
         return sorted(rows, key=sortkey)
 
