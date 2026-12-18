@@ -1,0 +1,42 @@
+glamr_geo_loc_name	ncbi_geo_loc_name	verify
+Lake Erie	USA: Lake Erie	samples from Canadian waters should be Canada: Lake Erie
+Lake Superior	USA: Lake Superior	samples from Canadian waters should be Canada: Lake Superior
+Lake Michigan	USA: Lake Michigan	
+Lake Huron	USA: Lake Huron	samples from Canadian waters should be Canada: Lake Huron
+Lake Ontario	USA: Lake Ontario	samples from Canadian waters should be Canada: Lake Ontario
+Lake St. Clair	USA: Lake St. Clair	
+Great Lakes	USA: Great Lakes	check
+Lake Mendota	USA: Wisconsin, Lake Mendota	
+Niagra	USA: Niagara River	check country
+Thames River	Canada: Ontario, Thames River	
+Windsor	Canada: Ontario, Windsor	
+Belle Isle	USA: Michigan, Detroit River, Belle Isle	
+Sandusky Bay	USA: Ohio, Sandusky Bay	
+Keweenaw Waterway	USA: Michigan, Keweenaw Waterway	
+Keeweenaw Waterway	USA: Michigan, Keweenaw Waterway	
+Green Bay	USA: Wisconsin, Green Bay	
+Agawam Lake	USA: Massachusetts, Agawam Lake	
+Milwaukee, Wisconsin	USA: Wisconsin, Milwaukee	
+Siskiwit River	USA: Wisconsin, Siskiwit River	
+Siskiwit Lake	USA: Michigan, Isle Royale, Siskiwit Lake	
+Bois Brule River	USA: Wisconsin, Bois Brule River	
+USGS GLSC LMERS	USA: Michigan	check
+USGS EESC LRL	USA	check
+Maumee River	USA: Ohio, Maumee River	
+Kewaunee River	USA: Wisconsin, Kewaunee River	
+Detroit River	USA: Michigan, Detroit River	
+Detroit	USA: Michigan, Detroit	
+Lake Victoria	Kenya: Lake Victoria	
+Lake Oloidien	Kenya: Lake Oloidien	
+Lake Simbi	Kenya: Lake Simbi	
+Lake Sonachi	Kenya: Lake Sonachi	
+Douglas Lake	USA: Michigan, Douglas Lake	
+North Shore Channel	USA: Illinois, Chicago, North Shore Channel	
+Huron River	USA: Michigan, Huron River	
+Muskegon Lake	USA: Michigan, Muskegon Lake	
+Red River and Sturgeon Bay	USA: Wisconsin, Sturgeon Bay	
+Ahnapee River	USA: Wisconsin, Ahnapee River	
+Clinton River	USA: Michigan, Clinton River	
+Clinton River Spillway	USA: Michigan, Clinton River Spillway	
+Grand Lake St Marys	USA: Ohio, Grand Lake St Marys	
+River	USA	check

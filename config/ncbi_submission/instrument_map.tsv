@@ -1,0 +1,19 @@
+header_regex	platform	instrument_model	wgs_technology
+^@A[0-9]	ILLUMINA	Illumina NovaSeq 6000	Illumina NovaSeq
+^@LH[0-9]	ILLUMINA	Illumina NovaSeq X Plus	Illumina NovaSeq
+^@VH[0-9]	ILLUMINA	NextSeq 2000	Illumina NextSeq
+^@VL[0-9]	ILLUMINA	NextSeq 1000	Illumina NextSeq
+^@NB[0-9]	ILLUMINA	NextSeq 500	Illumina NextSeq 500
+^@NS[0-9]	ILLUMINA	NextSeq 550	Illumina NextSeq
+^@MN[0-9]	ILLUMINA	Illumina MiniSeq	Illumina MiniSeq
+^@(M[0-9]|HWI-M)	ILLUMINA	Illumina MiSeq	Illumina MiSeq
+^@SH[0-9]	ILLUMINA	Illumina MiSeq	Illumina MiSeq
+^@FS[0-9]	ILLUMINA	Illumina iSeq 100	Illumina iSeq
+^@(K[0-9]|J[0-9])	ILLUMINA	Illumina HiSeq 4000	Illumina HiSeq
+^@E[0-9]	ILLUMINA	HiSeq X Ten	Illumina HiSeq
+^@(D[0-9]|HWI-D)	ILLUMINA	Illumina HiSeq 2500	Illumina HiSeq
+^@(SN[0-9]|HWI-ST)	ILLUMINA	Illumina HiSeq 2000	Illumina HiSeq
+^@m84[0-9]+_	PACBIO_SMRT	Revio	PacBio
+^@m64[0-9]+[ue]?_	PACBIO_SMRT	Sequel II	PacBio Sequel
+^@m54[0-9]+[ue]?_	PACBIO_SMRT	Sequel	PacBio Sequel
+^@[0-9a-f]{8}-[0-9a-f]{4}-	OXFORD_NANOPORE	MinION	Oxford Nanopore

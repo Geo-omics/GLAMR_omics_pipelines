@@ -1,0 +1,78 @@
+glamr_column	attribute	unit	kind	notes
+depth	depth	m	mixs	value ranges (e.g. 0-20) allowed; unit appended if missing
+depth_at_sampling_location	tot_depth_water_col	m	mixs	
+depth_sediment	sediment_depth	m	custom	depth below sediment surface
+size_frac_low	size_frac_low	um	mixs	
+size_frac_up	size_frac_up	um	mixs	
+temp	temp	degree Celsius	mixs	
+pH	ph		mixs	
+conduc	conduc	uS/cm	mixs	
+diss_oxygen	diss_oxygen	mg/L	mixs	
+calcium	calcium	mg/L	mixs	
+potassium	potassium	mg/L	mixs	
+magnesium	magnesium	mg/L	mixs	
+Phosphate	phosphate	mg/L	mixs	
+ammonium	ammonium	mg/L	mixs	
+nitrate	nitrate	mg/L	mixs	
+nitrite	nitrite	ug/L	mixs	
+tot_nit	tot_nitro	umol/L	mixs	
+tot_phos	tot_phosp	ug/L	mixs	
+soluble_react_phosp	soluble_react_phosp	ug/L	mixs	
+chlorophyll	chlorophyll	ug/L	mixs	
+part_org_carb	part_org_carb	mg/L	mixs	
+part_org_nitro	part_org_nitro	mg/L	mixs	
+diss_org_carb	diss_org_carb	mg/L	mixs	
+suspend_part_matter	suspend_part_matter	mg/L	mixs	
+turbidity	turbidity	NTU	mixs	
+silicate	silicate	umol/L	mixs	
+sulfate	sulfate	umol/L	mixs	
+sulfide	sulfide	umol/L	mixs	
+salinity	salinity	ppt	mixs	
+orp	redox_potential	mV	mixs	
+samp_vol_we_dna_ext	samp_vol_we_dna_ext	mL	mixs	
+samp_collect_device	samp_collect_device		mixs	
+host	host		mixs	
+host_disease	host_disease		mixs	
+barometric_press	pressure	mbar	mixs	
+par	photon_flux	umol/m2/s	mixs	
+diss_phosp	diss_phosp	ug/L	custom	total dissolved phosphorus
+ammonia	ammonia	ug/L	custom	
+Nitrate_Nitrite	nitrate_nitrite	mg/L	custom	
+urea	urea	ug/L	custom	
+secchi	secchi_depth	m	custom	
+part_microcyst	particulate_microcystin	ug/L	custom	
+diss_microcyst	dissolved_microcystin	ug/L	custom	
+tot_microcyst_lcmsms	total_microcystin_lcmsms	ug/L	custom	
+ext_phyco	extracted_phycocyanin	ug/L	custom	
+ext_microcyst	extracted_microcystin	ug/L	custom	
+ext_Anatox	extracted_anatoxin	ug/L	custom	
+Col_DOM	cdom_absorbance	m-1	custom	
+H2O2	hydrogen_peroxide	nM	custom	
+suspend_vol_solid	suspend_vol_solid	mg/L	custom	
+attenuation	beam_attenuation	m-1	custom	
+transmission	beam_transmission	%	custom	
+microcystis_count	microcystis_count	cells/mL	custom	
+planktothrix_count	planktothrix_count	cells/mL	custom	
+anabaena_D_count	dolichospermum_count	cells/mL	custom	
+cylindrospermopsis_count	cylindrospermopsis_count	cells/mL	custom	
+ice_cover	ice_cover	%	custom	
+chlorophyll_fluoresence	chlorophyll_fluorescence	rel AU	custom	
+phyco_fluoresence	phycocyanin_fluorescence	RFU	custom	
+qPCR_total	qpcr_16s_cyanobacteria	copies/mL	custom	
+qPCR_mcyE	qpcr_mcyE	copies/mL	custom	
+qPCR_sxtA	qpcr_sxtA	copies/mL	custom	
+green_algae	fluoroprobe_green_algae	ug/L	custom	
+bluegreen	fluoroprobe_cyanobacteria	ug/L	custom	
+diatoms	fluoroprobe_diatoms	ug/L	custom	
+crypto	fluoroprobe_cryptophyta	ug/L	custom	
+wind_speed	wind_speed	knots	custom	
+wave_height	wave_height	m	custom	
+atmospheric_temp	air_temp	degree Celsius	custom	
+particulate_cyl	particulate_cylindrospermopsin	ng/mL	custom	
+filtration_duration	filtration_duration		custom	
+sky	sky_conditions		custom	
+NOAA_Site	noaa_site		custom	
+env_canada_site	env_canada_site		custom	
+station_description	station_description		custom	
+amended_site_name	site_name		custom	
+replicate_id	replicate_id		custom	

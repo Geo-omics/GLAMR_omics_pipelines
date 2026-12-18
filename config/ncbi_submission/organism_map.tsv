@@ -1,0 +1,9 @@
+priority	env_medium_regex	geo_loc_regex	sample_id_regex	env_package	organism	host_associated
+1			GVHD	human-gut	human gut metagenome	TRUE
+2	fecal material			human-gut	human gut metagenome	TRUE
+3	sediment			sediment	freshwater sediment metagenome	FALSE
+4	biofilm			microbial	biofilm metagenome	FALSE
+5	manure			miscellaneous	manure metagenome	FALSE
+6	water|planktonic|algal bloom	[Ll]ake|Bay|Great Lakes		water	lake water metagenome	FALSE
+7	water|planktonic|algal bloom|freshwater			water	freshwater metagenome	FALSE
+99				miscellaneous	metagenome	FALSE
