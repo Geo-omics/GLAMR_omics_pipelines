@@ -17,29 +17,37 @@ flowchart LR
 
     subgraph MG["Metagenomes (short and long reads)"]
         direction LR
+        MREADS["QC'd reads"]
         ASM["Assembly<br/>MEGAHIT<br/>myloasm · metaFlye"]
+        RPROF["Read-based profiles<br/>sylph · Kraken2/Bracken"]
+        GL["Targeted screens<br/>BLAST of reads and contigs"]
         GENES["Genes and abundance<br/>Prodigal · read mapping"]
         ANNOT["Function<br/>KOfam · eggNOG · UniRef<br/>Bakta · antiSMASH · HUMAnN"]
-        TAX["Taxonomy<br/>sylph · Kraken2/Bracken<br/>MMseqs2 contig LCA"]
+        CTAX["Contig taxonomy<br/>MMseqs2 LCA"]
         VIR["Mobile elements<br/>geNomad · VirSorter2"]
-        GL["Targeted screens<br/>BLAST of reads and contigs"]
+        COV["Coverage<br/>reads from all project<br/>samples mapped to<br/>each assembly"]
         BINS["Binning<br/>MetaBAT2 · MaxBin2<br/>CONCOCT · SemiBin2<br/>VAMB · TaxVAMB<br/>COMEBin · MetaDecoder"]
-        MAGS["MAGs<br/>stable bin names<br/>CheckM2 · GUNC<br/>DAS Tool · dRep<br/>GTDB-Tk"]
-        ASM --> GENES --> ANNOT
-        ASM --> TAX
-        ASM --> VIR
+        MAGS["MAGs<br/>stable bin names<br/>CheckM · CheckM2<br/>GUNC · DAS Tool<br/>dRep · GTDB-Tk"]
+        PMAG["Project MAGs<br/>dereplicated across<br/>samples · abundance"]
+        MREADS --> RPROF
+        MREADS --> ASM
+        MREADS --> GL
         ASM --> GL
-        ASM --> BINS --> MAGS
+        ASM --> GENES --> ANNOT
+        ASM --> CTAX
+        ASM --> VIR
+        ASM --> COV --> BINS --> MAGS --> PMAG
     end
 
     subgraph AMP["Amplicons"]
         direction LR
-        TGT["Marker detection<br/>HMMs per read set"] --> PRIM["Primer removal"] --> ASV["ASVs per marker<br/>DADA2"] --> ATAX["Taxonomy and checks<br/>DADA2 · VSEARCH"]
+        TGT["Marker detection<br/>HMMs per read set"] --> PRIM["Primer removal"] --> ASV["ASVs per marker<br/>DADA2, pooled by project"] --> ATAX["Taxonomy and checks<br/>DADA2 · VSEARCH"]
     end
 
     subgraph MT["Metatranscriptomes"]
         direction LR
-        RIBO["rRNA removal<br/>RiboDetector"] --> TASM["Assembly<br/>rnaSPAdes"] --> TGENES["Genes and expression<br/>Prodigal · read mapping"] --> TANN["Function and taxonomy<br/>KOfam · eggNOG · sylph"]
+        RIBO["rRNA removal<br/>RiboDetector"] --> TASM["Assembly<br/>rnaSPAdes"] --> TGENES["Genes and expression<br/>Prodigal · read mapping"] --> TANN["Function<br/>KOfam · eggNOG · MetaEuk"]
+        RIBO --> TPROF["Read-based profiles<br/>sylph · MMseqs2 LCA"]
     end
 
     subgraph MB["Metabolomes"]
@@ -52,13 +60,22 @@ flowchart LR
     QC --> MT
     LCMS["LC-MS/MS<br/>raw files"] --> MB
 
-    OUT["Results<br/>data/omics<br/>data/projects"]
+    OUT["Results<br/>data/omics (per sample)<br/>data/projects (per project)"]
     MG --> OUT
     AMP --> OUT
     MT --> OUT
     MB --> OUT
     OUT -. optional .-> PG["Postgres →<br/>GLAMR website"]
     OUT -. optional .-> EXP["Public archives<br/>NCBI · GBIF/OBIS"]
+
+    subgraph KEY["Key"]
+        direction LR
+        KS["Per sample"]
+        KP["Per project<br/>(across a project's samples)"]
+    end
+
+    classDef proj fill:#d9f2e3,stroke:#2e7d4f,stroke-width:2px,color:#0b0b0b
+    class COV,PMAG,ASV,ATAX,RT,MZ,MANN,KP proj
 ```
 
 Short- and long-read metagenomes share the same annotation, binning, and MAG steps. Long reads are handled by read class (PacBio HiFi and CLR, Oxford Nanopore R9 and R10), each with its own trimming, filtering, assembler, and polishing settings. Bins from every binner get stable, sample-prefixed names that don't change when a binner is added or rerun.
