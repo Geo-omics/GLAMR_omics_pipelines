@@ -6098,6 +6098,18 @@ rule amplicon_pipeline_dataset:
     resources: mem_mb=100, time_min=2
     run:
         assignments = pypelib.amplicon.dispatch.AssignmentSet(input['assignments'])
+        if (None, input['assignments']) in input._allitems():
+            # FIXME: get_all_target_flag_files() did not resume after the
+            # checkpoint check and we've somehow ended up here with an extra
+            # assignment file instead.  Probably a bug in snakemake, maybe
+            # related to https://github.com/snakemake/snakemake/pull/3864
+            needed_first = [i.format(**wildcards) for i in rules.amplicon_dispatch.output]
+            raise RuntimeError(
+                f'[ERROR] input function snafu: {vars(input)=} {list(input)=}\n'
+                f'*** TO RECOVER DO THIS ***: First generate the corresponding '
+                f'amplicon_dispatch output files directly: {needed_first} Then '
+                f'rerun the current workflow.'
+            )
 
         if assignments.has_unknowns():
             # got UNKNOWN -- rule will fail with missing output file
